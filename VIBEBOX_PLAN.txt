@@ -1,0 +1,505 @@
+================================================================================
+VIBEBOX - OFFICE SOUNDBAR JUKEBOX
+COMPLETE PROBLEM STATEMENT, SOLUTION & IMPLEMENTATION PLAN (v4)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. WHAT IS THE PROBLEM?
+--------------------------------------------------------------------------------
+- There is 1 office soundbar and 8 people who want to play music.
+- Everyone fights over who connects to the soundbar, who controls the music,
+  whose songs keep getting played back-to-back, and when songs get skipped.
+- People also constantly ask: "Whose turn is it?", "When will MY song play?",
+  and "How long do I have to wait?"
+- A naive "paste YouTube links into a shared playlist" breaks quickly because:
+  1. One person can dump 8 songs in a row and hijack the speaker.
+  2. One person can skip everyone else's songs.
+  3. Someone can paste a 1-hour mix and take over the whole afternoon.
+  4. Record labels block some YouTube videos from playing inside web embeds
+     (error codes 101 / 150), leaving the office in awkward silence.
+  5. Connecting 8 phones directly to the Admin's laptop over WiFi causes LAN,
+     AP-isolation, QR code, and WebRTC headaches.
+  6. A pure browser app cannot safely hold a database password without exposing
+     it to anyone inspecting the page.
+
+
+--------------------------------------------------------------------------------
+2. HOW WE ARE GOING TO SOLVE IT (THE CORE IDEA)
+--------------------------------------------------------------------------------
+Build ONE web app (Next.js) with ONE permanent URL and ONE database document
+(MongoDB Atlas Free M0):
+
+- 1 Admin laptop opens /host and connects to the office soundbar.
+  It is the ONLY device that plays audio.
+- 8 hardcoded teammates open / on any phone or laptop (office WiFi, home WiFi,
+  or 4G/5G - no QR codes, no room codes, no LAN setup).
+- Each person taps their name/avatar, enters a 4-digit PIN, and pastes any
+  YouTube link.
+- The app automatically selects songs fairly, shows everyone their exact turn
+  number and estimated wait time (~ETA), prevents double-skips and hijacking,
+  auto-skips broken/blocked videos (with a turn refund), and stores ZERO
+  playback history.
+
+
+--------------------------------------------------------------------------------
+3. TECH STACK & WHY
+--------------------------------------------------------------------------------
+- Framework : Next.js (App Router) + React + TypeScript
+              One project, one "npm run dev", one deploy. Server Route Handlers
+              (src/app/api/*) run safely alongside the UI with no separate
+              backend server or CORS headaches.
+- Styling   : Tailwind CSS + lucide-react icons (clean dark-mode jukebox UI)
+- Database  : MongoDB Atlas (Free M0) via official "mongodb" Node driver
+              (cached global singleton in src/lib/db.ts).
+              Stores ONLY 1 collection ("state") with 1 document (_id: "office").
+- Auth      : 8 hardcoded profiles + server-verified 4-digit PIN.
+              Uses Node built-in "crypto" (HMAC-SHA256 signed token).
+              Zero extra auth libraries. PINs are never sent to the browser.
+- Playback  : Official YouTube IFrame Player API (mounted strictly on /host).
+- Metadata  : Keyless YouTube oEmbed endpoint, called server-side inside
+              POST /api/tracks (no YouTube API key needed, no CORS errors).
+- Testing   : Vitest for unit tests (scheduler, ETA, skip votes, URL parser).
+- Hosting   : Next.js deployed on Vercel (or self-hosted "next start" - see
+              compliance note in Section 14) + MongoDB Atlas M0.
+
+
+--------------------------------------------------------------------------------
+4. ALL ENGINEERING FIXES & GUARDRAILS (BUILT IN FROM DAY 1)
+--------------------------------------------------------------------------------
+A. Polling Budget (Stay Under Vercel Hobby 1,000,000 Requests/Month)
+   - Old idea (2.5s x 8 tabs x 9 hrs x 22 days) = ~2.3M requests/month (over!)
+   - Fixed plan:
+       * /host polls every 3s (NEVER pauses when the tab is hidden).
+         1 tab x 1,200/hr x 9 hrs x 22 days = ~237,600/month.
+       * Member phones poll every 10s (pauses when tab is hidden; refreshes
+         immediately on tab focus/visibilitychange and right after any action).
+         7 tabs x 360/hr x 9 hrs x 22 days = ~498,960/month.
+       * Total worst case (incl. action/focus fetches) = ~740K-800K/month.
+   - Smart "?since=<version>" polling: if nothing changed, API returns a tiny
+     { unchanged: true } payload.
+
+B. Host Offline Detection (hostSeenAt)
+   - Only /host polls send "?host=1", which updates hostSeenAt.
+   - Host is considered ONLINE only when: now - hostSeenAt < 15 seconds.
+   - If the Admin laptop sleeps or closes:
+       * Phones show a clear "Soundbar offline" banner.
+       * New songs can still be added safely to the queue.
+       * Nothing advances or "plays" silently.
+       * When /host comes back online, playback resumes cleanly.
+
+C. Double-Skip Prevention (trackId Idempotency)
+   - Every transition request (started, ended, failed, skip, force_skip,
+     pull_my_song) MUST include trackId.
+   - Server checks atomically: nowPlaying.trackId === request.trackId.
+   - If that track is no longer current (for example "song ended" and
+     "skip vote passed" fired at the exact same moment), the second request is
+     safely ignored with { ignored: true }.
+
+D. Accurate Progress Timer (startedAt Set Only on Real Playback)
+   - When a song is picked, startedAt is set to null and playerState="loading".
+   - Only when /host's YouTube IFrame Player fires YT.PlayerState.PLAYING
+     (after ads and buffering finish) does /host call report_started with
+     trackId and durationSec.
+   - Server then sets startedAt = now and playerState = "playing".
+   - Phones calculate progress locally from startedAt (zero per-second DB
+     writes) and show "Loading on soundbar..." until startedAt is set.
+
+E. Fair Skip Vote Denominator (30-Minute Active Window)
+   - Locked phones stop polling, so a short heartbeat window would miscount
+     people who are actually sitting in the office.
+   - Count every user seen in the last 30 minutes (userSeenAt), EXCLUDING:
+       * the owner of the currently playing song (nowPlaying.userId)
+       * users marked as "Away"
+   - Threshold formula:
+       eligibleCount = activeIn30Min excluding owner and away
+       if eligibleCount == 0 -> only owner "Pull My Song" or Admin Force Skip
+       else -> threshold = min(eligibleCount, max(2, ceil(eligibleCount / 2)))
+   - Examples:
+       7 eligible (all 8 in office) -> 4 votes needed
+       6 eligible -> 3 votes needed
+       5 eligible -> 3 votes needed
+       4 eligible -> 2 votes needed
+       3 eligible -> 2 votes needed
+       2 eligible -> 2 votes needed
+       1 eligible -> 1 vote needed
+
+F. Single-Document Atomic Queue (No Cross-Collection Races)
+   - Queue has at most 24 songs (8 users x 3 max per user).
+   - Keeping queue[] right inside the single "state" document lets one
+     version-checked findOneAndUpdate({ _id: "office", version }) protect
+     every single mutation with up to 4 automatic retries on conflict.
+
+G. PIN Guessing Protection
+   - Public URL + 4-digit PIN needs brute-force slowing.
+   - Track pinAttempts per user inside the state document.
+   - After 5 consecutive wrong PIN tries, lock that profile for 5 minutes
+     (HTTP 429 with seconds remaining). Successful login resets the count.
+
+H. Zero History Guarantee
+   - No history collection, no watch log, no analytics.
+   - Tracks are deleted from queue[] immediately when picked or removed, and
+     nowPlaying is replaced/cleared when ended, skipped, or failed.
+
+
+--------------------------------------------------------------------------------
+5. TURN LOGIC: ONE SIMPLE RULE (LEAST-RECENTLY-PLAYED)
+--------------------------------------------------------------------------------
+We intentionally removed complex round tracking (no roundNumber,
+playedThisRound, currentRoundOrder, nextRoundOrder, newcomersThisRound, or
+lastUserId).
+
+ONE RULE REPLACES ALL OF THEM:
+  "Next song goes to the non-away user with queued songs who played least
+   recently (smallest lastPlayedAt). People who haven't played yet today
+   (lastPlayedAt = 0) go first. Ties break by oldest queued request."
+
+What this single rule automatically gives you:
+  1. Fair round-robin (everyone gets a turn before anyone repeats).
+  2. Newcomer priority (someone with 0 goes ahead of people who already played).
+  3. No back-to-back songs (whenever 2+ non-away people have songs queued).
+  4. 100% stable, predictable turn order (no random flickering).
+  5. Instant turn refund on blocked videos:
+       - When picking a track, save previousLastPlayedAt inside nowPlaying and
+         update lastPlayedAt[userId] = now.
+       - If YouTube fails (error 101 / 150 / 100 / 2), restore:
+           lastPlayedAt[userId] = nowPlaying.previousLastPlayedAt
+         so that person keeps their place at the front fairly.
+  (Tradeoff: no random shuffle, which makes turn order clearer and easier to
+   trust.)
+
+How "Turn #" and "~ETA" are calculated:
+  - Simulate the exact same Least-Recently-Played rule across a copy of queue[]
+    and lastPlayedAt to build the full upcoming ordered list:
+      #1, #2, #3, #4, ...
+  - Wait time estimate:
+      * Use real remaining time of nowPlaying once startedAt & durationSec
+        are reported by /host.
+      * For waiting tracks without an exact duration yet, assume 3:45 (225s),
+        capped at MAX_TRACK_DURATION_SEC (420s / 7:00).
+      * Always label as "~X min" so everyone knows it's an estimate.
+  - Personal "My Turn" Banner shown at the top of every phone:
+      * "Your song is playing right now!"
+      * "You're UP NEXT!"
+      * "Your turn is #3 · ~8 min away (2 songs before you)"
+      * "You're set to Away - your songs stay saved, turn paused"
+      * "No song queued - paste a YouTube link to join!"
+
+
+--------------------------------------------------------------------------------
+6. EXACT LIFECYCLE FLOW
+--------------------------------------------------------------------------------
+Add link
+  -> Server validates YouTube URL, fetches oEmbed title/author/thumb,
+     checks duplicate (against nowPlaying + queue[]) and max 3 songs/user
+  -> Appended to queue[] inside state doc (version bumped)
+
+Host online AND idle (nowPlaying == null)?
+  -> Pick next track using Least-Recently-Played rule
+  -> Save previousLastPlayedAt inside nowPlaying
+  -> Set lastPlayedAt[userId] = now
+  -> Set nowPlaying = { ...track, playerState: "loading", startedAt: null }
+  -> Remove track from queue[]
+
+Host loads video in YouTube IFrame Player
+  -> On YT.PlayerState.PLAYING:
+       Host calls POST /api/action { type: "started", trackId, durationSec }
+       Server verifies trackId matches -> sets startedAt = now,
+       playerState = "playing", durationSec
+
+Song ends / skip vote passes / owner pulls song / Admin force skips /
+video fails (all carry trackId)
+  -> Server verifies trackId matches current nowPlaying (else ignore!)
+  -> If failed (error 101/150/100/2): restore lastPlayedAt[userId] to
+     previousLastPlayedAt + set toast explaining turn was refunded
+  -> Clear nowPlaying
+  -> If host is online and queue[] has eligible songs -> pick next immediately
+  -> Otherwise queue is empty (or all queued users are Away) -> idle
+
+Max duration guard (7:00 / 420s)
+  -> /host fades volume smoothly over ~1.5s and fires ended (with trackId)
+
+
+--------------------------------------------------------------------------------
+7. MONGODB ATLAS SCHEMA (1 COLLECTION, 1 DOCUMENT)
+--------------------------------------------------------------------------------
+Collection: state
+Document  : _id = "office"
+
+QueuedTrack:
+  - trackId               : string   (crypto.randomUUID())
+  - videoId               : string   (11-char YouTube ID)
+  - title                 : string   (from keyless oEmbed)
+  - author                : string   (channel name from oEmbed)
+  - thumbnail             : string   (https://i.ytimg.com/vi/{id}/hqdefault.jpg)
+  - userId                : string   (one of the 8 hardcoded profile IDs)
+  - createdAt             : number   (epoch ms - tie-breaker)
+
+NowPlayingTrack (extends QueuedTrack):
+  - playerState           : "loading" | "playing" | "paused"
+  - startedAt             : number | null  (set ONLY on YT PLAYING)
+  - elapsedBeforePauseSec : number
+  - durationSec           : number | null
+  - isMuted               : boolean
+  - volume                : number   (0-100)
+  - skipVotes             : string[] (distinct eligible userIds)
+  - previousLastPlayedAt  : number   (restored if embed fails -> turn refund)
+
+OfficeStateDoc:
+  - _id          : "office"
+  - version      : number                   (optimistic lock + ?since= poll)
+  - hostSeenAt   : number | null            (updated by /host?host=1 only)
+  - nowPlaying   : NowPlayingTrack | null
+  - queue        : QueuedTrack[]            (max 24 items)
+  - lastPlayedAt : Record<string, number>   (LRP turn state)
+  - awayUsers    : string[]                 (skipped without deleting songs)
+  - userSeenAt   : Record<string, number>   (30-min skip-vote window)
+  - pinAttempts  : Record<string, { count: number, lockedUntil: number }>
+  - lastToast    : { id, message, tone, createdAt } | null
+  - updatedAt    : Date
+
+
+--------------------------------------------------------------------------------
+8. API ROUTES (src/app/api/*)
+--------------------------------------------------------------------------------
+GET    /api/team
+       Public. Returns 8 hardcoded profiles (id, name, avatar, color, isAdmin).
+       NEVER returns PINs.
+
+POST   /api/auth/login
+       Public. Validates { userId, pin } against src/lib/team.ts.
+       Enforces 5-try / 5-min lockout. Returns HMAC-signed Bearer token.
+
+GET    /api/state?since=<version>&host=<0|1>
+       Token required. Updates caller's userSeenAt[userId].
+       If host=1 and caller is Admin, updates hostSeenAt.
+       Returns { unchanged: true, version } if version matches.
+       Else returns full snapshot + computed Up Next schedule + myTurn +
+       skipThreshold + hostOnline + serverTime.
+
+POST   /api/tracks
+       Token required. Parses YouTube URL (watch, youtu.be, shorts,
+       music.youtube.com, raw 11-char ID; strips &list= and &t=).
+       Fetches title/author via server-side oEmbed.
+       Checks duplicate and max 3 pending tracks per user.
+       Appends to queue[]. Auto-picks if host online and idle.
+
+DELETE /api/tracks/[id]
+       Token required. Owner can delete their own pending track.
+       Admin can delete any pending track.
+
+POST   /api/action
+       Token required. Supports:
+       - Member actions:
+           vote_skip     (requires trackId; idempotent; auto-advances at threshold)
+           pull_my_song  (requires trackId; owner-only instant skip)
+           toggle_away   (toggles caller in awayUsers; keeps queued tracks)
+       - Admin-only actions:
+           started       (requires trackId, durationSec)
+           ended         (requires trackId)
+           failed        (requires trackId, errorCode -> refunds turn!)
+           force_skip    (requires trackId)
+           toggle_pause  (requires trackId)
+           toggle_mute
+           set_volume    (0-100)
+
+
+--------------------------------------------------------------------------------
+9. USER INTERFACE SCREENS
+--------------------------------------------------------------------------------
+/host  (Admin Laptop Connected to Soundbar - ONLY Device With Audio)
+  - Polls every 3s (never pauses when hidden).
+  - Big "Start Soundbar Session" button once per day (unlocks autoplay).
+  - Embedded YouTube IFrame Player (16:9).
+  - Now Playing hero: title, "Picked by [Avatar]", loading/playing progress
+    bar, skip votes (e.g. 1/4), volume slider, Panic Pause/Mute, Force Skip.
+  - Team strip: 8 avatars with online dot, queued count, Away badge.
+  - Up Next list with #position and ~ETA.
+  - Add Song bar so Admin can queue tracks too.
+
+/  (Member Phone / Laptop - Silent Remote, NO Audio)
+  - Polls every 10s (pauses when hidden, refreshes on focus + after action).
+  - Login view: 2x4 avatar grid + 4-digit PIN pad (shows lockout timer if hit).
+  - "Soundbar offline" banner if hostSeenAt > 15s old.
+  - My Turn Banner (Playing now / UP NEXT / #3 · ~8 min / Away / Empty).
+  - Compact Now Playing card with synced progress bar (or "Loading...").
+  - Big thumb buttons: Skip (1/4) or Pull My Song, plus Away / Back toggle.
+  - Paste YouTube Link bar with inline validation messages.
+  - Up Next list showing #position, ~ETA, owner avatar, and delete button on
+    your own pending tracks.
+
+
+--------------------------------------------------------------------------------
+10. V1 SCOPE (KEEP IT LEAN)
+--------------------------------------------------------------------------------
+INCLUDED IN V1:
+  [x] 8 hardcoded profiles + server PIN check + 5-try/5-min lockout
+  [x] Add YouTube link (oEmbed preview, dup check, max 3/user)
+  [x] Least-Recently-Played fair turn order + Turn # + ~ETA + My Turn banner
+  [x] /host audio player + autoplay unlock + startedAt on PLAYING
+  [x] hostSeenAt offline detection ("Soundbar offline")
+  [x] trackId-idempotent transitions (no double-skips)
+  [x] Dynamic skip vote (30-min active window, excludes owner & away)
+  [x] Pull My Song (owner self-skip) & Away toggle
+  [x] Blocked-video auto-skip (101/150/100/2) + turn refund
+  [x] Max 7-min duration cap (MAX_TRACK_DURATION_SEC = 420) + soft fade
+  [x] Panic Pause/Mute, Volume slider, Force Skip on /host
+  [x] Single-document atomic MongoDB Atlas state + zero history
+
+CUT FROM V1 (OPTIONAL LATER):
+  [ ] Queue reorder (up/down buttons)
+  [ ] Vibe likes counter
+  [ ] Queue lock toggle
+  [ ] Admin rules modal (defaults live cleanly in src/lib/team.ts)
+  [ ] Random round shuffle
+
+
+--------------------------------------------------------------------------------
+11. 4-STAGE BUILD ORDER
+--------------------------------------------------------------------------------
+Stage 1 - Soundbar Proof (/host with Hardcoded Video)
+  - Scaffold Next.js (App Router, TS, Tailwind), mongodb, lucide-react, vitest.
+  - Build minimal /host with YouTube IFrame Player playing a hardcoded video ID,
+    Start Soundbar Session unlock, PLAYING/ENDED/ERROR logs, volume/mute/pause.
+  - Verify real soundbar audio, autoplay, and ads/Premium behavior.
+
+Stage 2 - MongoDB Atlas + Add Link + Auto-Advance
+  - Build db.ts, youtube.ts, stateService.ts (single-doc atomic mutateState).
+  - Build POST /api/tracks, GET /api/state?since=&host=1, POST /api/action.
+  - Add hostSeenAt offline banner, trackId idempotency, startedAt on PLAYING,
+    and 3s (host) / 10s (phone) polling rules.
+  - Verify end-to-end auto-advance and zero double-skips.
+
+Stage 3 - Login + LRP Turn Order & ETA
+  - Build team.ts (8 profiles, Admin flag, PINs), auth.ts (HMAC token),
+    POST /api/auth/login (5-try lockout), GET /api/team (no PINs).
+  - Build pure scheduler.ts + Vitest tests (youtube.test.ts, scheduler.test.ts).
+  - Build ProfileLogin, MyTurnBanner, TurnQueuePanel, RosterStrip.
+  - Verify logins, lockout, newcomer priority, no back-to-back, #pos & ~ETA.
+
+Stage 4 - Skip Vote, Away & Blocked-Video Turn Refund
+  - Add dynamic 30-min active skip vote (excludes owner & away), Pull My Song,
+    Away toggle, and blocked-video auto-skip with previousLastPlayedAt refund.
+  - Expand Vitest suite for skip math, turn refund, and lockout logic.
+  - Run "npm test" + "npm run build" and document setup & deployment steps.
+
+
+--------------------------------------------------------------------------------
+12. PROPOSED FILE STRUCTURE (c:\music-app)
+--------------------------------------------------------------------------------
+c:\music-app\
+  src\
+    app\
+      layout.tsx                  Root layout + dark theme
+      globals.css                 Tailwind + styling
+      page.tsx                    /     Member silent remote (10s poll + focus)
+      host\
+        page.tsx                  /host Admin soundbar player (3s always-on)
+      api\
+        team\route.ts             GET public profiles (no PINs)
+        auth\login\route.ts       POST PIN check + 5-try lockout + token
+        state\route.ts            GET ?since=<v>&host=<0|1> smart poll
+        tracks\
+          route.ts                POST add link (server oEmbed + cap + dup)
+          [id]\route.ts           DELETE own track (Admin any)
+        action\route.ts           POST trackId-guarded actions
+    lib\
+      types.ts                    Shared TypeScript interfaces
+      team.ts                     Single edit point: 8 profiles, PINs, constants
+      db.ts                       Cached MongoClient singleton
+      auth.ts                     HMAC-SHA256 token sign/verify
+      youtube.ts                  URL parser + keyless server oEmbed
+      scheduler.ts                Pure LRP engine, ETA, skip math, refund
+      stateService.ts             Atomic version-checked single-doc ops
+      apiClient.ts                Typed browser fetch helper
+      youtube.test.ts             Vitest tests for YouTube URL parsing
+      scheduler.test.ts           Vitest tests for LRP, ETA, skip, refund
+    components\
+      YouTubePlayer.tsx           Admin-only YT IFrame + fade + error handler
+      ProfileLogin.tsx            2x4 avatar grid + 4-digit PIN pad + lockout
+      MyTurnBanner.tsx            Playing / UP NEXT / #3 · ~8 min / Away
+      NowPlayingCard.tsx          Synced hero card + loading/playing bar
+      AddSongBar.tsx              Paste link + validation + Add
+      TurnQueuePanel.tsx          Up Next with #pos, ~ETA, own delete
+      RosterStrip.tsx             8 avatars, online dot, queue count, Away
+      ToastBanner.tsx             Shared ephemeral notifications
+  .env.example
+  .gitignore
+  next.config.ts
+  tsconfig.json
+  vitest.config.ts
+  package.json
+  VIBEBOX_PLAN.txt                (this file)
+
+
+--------------------------------------------------------------------------------
+13. VERIFICATION PLAN
+--------------------------------------------------------------------------------
+Automated Tests ("npm test" with Vitest):
+  - youtube.test.ts:
+      * watch?v=, youtu.be/, shorts/, music.youtube.com, embed/, raw 11-char ID
+      * strips &list=, &index=, &t=, &si=
+      * rejects invalid URLs
+  - scheduler.test.ts:
+      * LRP picks least-recently-played; never-played (0) goes first
+      * oldest request breaks ties
+      * no back-to-back with 2+ non-away queued users
+      * 1-user solo queue works cleanly
+      * turn refund restores previousLastPlayedAt on blocked embed
+      * dynamic skip threshold for 0..7 eligible users (excludes owner & away)
+      * 30-min active window filtering
+      * MyTurnBanner & ~ETA calculation (incl. startedAt === null loading state)
+      * trackId mismatch rejection (no double-skip)
+      * 5-try / 5-min PIN lockout logic
+
+Build & Type Check:
+  - "npm run build" (strict TypeScript + Next.js production build check)
+
+Manual End-to-End Checks:
+  - Stage 1: Real soundbar laptop plays hardcoded video on /host; check ads.
+  - Stage 2: Add links -> auto-advance -> verify startedAt waits for PLAYING,
+             double-skip prevented, "Soundbar offline" shows after 15s idle.
+  - Stage 3: 5 wrong PINs trigger 5-min lockout; verify newcomer priority,
+             exact Turn # and ~ETA match playback order.
+  - Stage 4: Dynamic skip vote, Pull My Song, Away toggle, blocked-embed
+             (101/150) auto-skip + turn refund toast.
+
+
+--------------------------------------------------------------------------------
+14. IMPORTANT NOTES (COMPLIANCE & REAL-WORLD BEHAVIOR)
+--------------------------------------------------------------------------------
+- Vercel Hobby Plan:
+  Vercel Hobby is strictly for personal, non-commercial use. Using it for a
+  company/office tool may not comply with Vercel's terms. Options: Vercel Pro
+  or self-hosting "next start" on an internal office server/VM.
+
+- YouTube Terms of Service:
+  Playing music through a shared workplace speaker has separate considerations
+  under YouTube's Terms of Service - worth checking before rolling out widely.
+
+- YouTube Ads:
+  Ads will play through the office soundbar unless the /host laptop's browser
+  is signed into YouTube Premium. Because startedAt waits for YT PLAYING,
+  buffering and pre-roll startup won't throw off the progress timer.
+
+- Security Hygiene:
+  Keep .env.local out of Git, use a strong random SESSION_SECRET, and edit the
+  default PINs in src/lib/team.ts before sharing the URL.
+
+
+--------------------------------------------------------------------------------
+15. ONE-TIME SETUP CHECKLIST (WHEN READY TO RUN WITH DATABASE)
+--------------------------------------------------------------------------------
+1. Create a free MongoDB Atlas M0 cluster.
+2. Create a DB user + password and allow network access (0.0.0.0/0 for cloud
+   serverless hosting, or your server IP if self-hosting).
+3. Copy .env.example to .env.local and fill in:
+     MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/
+     MONGODB_DB=vibebox
+     SESSION_SECRET=<long-random-string>
+4. Edit the 8 names/avatars/PINs (and mark 1 user isAdmin: true) in
+   src/lib/team.ts.
+5. Run locally: npm install -> npm run dev
+   Open http://localhost:3000/host on the soundbar laptop and
+   http://localhost:3000 on member devices (or deployed URL).
+================================================================================
+

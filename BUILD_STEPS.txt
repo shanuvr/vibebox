@@ -1,0 +1,494 @@
+================================================================================
+VIBEBOX - PHASE-BY-PHASE BUILD GUIDE (STEP BY STEP)
+Next.js (App Router) + TypeScript + Tailwind CSS + MongoDB Atlas
+================================================================================
+
+Use this file alongside VIBEBOX_PLAN.txt as your exact build checklist.
+Do one phase at a time and pass its CHECKPOINT before moving to the next phase.
+
+
+--------------------------------------------------------------------------------
+PREREQUISITES (CHECK ONCE)
+--------------------------------------------------------------------------------
+1. Node.js 20+ and npm (already checked on this machine: Node v24.15.0, npm 11.12.1)
+   Command to re-check:
+     node -v
+     npm -v
+2. A free MongoDB Atlas account (needed starting at Phase 2):
+     https://www.mongodb.com/cloud/atlas
+3. Git (optional but recommended for backup and Vercel deploy).
+
+
+--------------------------------------------------------------------------------
+PACKAGES NEEDED (FULL LIST)
+--------------------------------------------------------------------------------
+Already installed automatically by create-next-app:
+  - next
+  - react
+  - react-dom
+  - typescript
+  - tailwindcss (+ @tailwindcss/postcss)
+  - eslint (+ eslint-config-next)
+  - @types/node
+  - @types/react
+  - @types/react-dom
+
+Runtime packages to install manually (ONLY 2!):
+  - mongoose       Mongoose ODM for MongoDB Atlas (connect + schema + types)
+  - lucide-react   Clean UI icons (play, pause, mute, skip, trash, users, etc.)
+
+Dev packages to install manually (ONLY 1!):
+  - vitest         Fast unit test runner for scheduler, ETA, skip & URL parser
+
+Intentionally NOT needed (keeps the app lean):
+  - No next-auth (Node built-in crypto HMAC handles our 8 hardcoded logins)
+  - No axios (built-in fetch works everywhere)
+  - No socket.io / pusher (smart 3s/10s polling uses zero extra services)
+  - No express (Next.js Route Handlers already provide /api/*)
+
+
+--------------------------------------------------------------------------------
+COMPLETE TARGET FOLDER STRUCTURE (WITH PHASE NUMBERS)
+--------------------------------------------------------------------------------
+c:\music-app\
+  .env.example                          [Phase 0] Template env file (committed)
+  .env.local                            [Phase 2] Real secrets (GITIGNORED!)
+  .gitignore                            [Phase 0] Must ignore .env*.local
+  next.config.ts                        [Phase 0] Next.js config
+  tsconfig.json                         [Phase 0] TypeScript config (@/* -> src/*)
+  vitest.config.ts                      [Phase 0] Vitest config
+  package.json                          [Phase 0] Scripts incl. "test"
+  VIBEBOX_PLAN.txt                      (master v4 plan)
+  BUILD_STEPS.txt                       (this step-by-step guide)
+
+  src\
+    app\
+      layout.tsx                        [Phase 0/1] Root layout + dark theme
+      globals.css                       [Phase 0/1] Tailwind + base styles
+      page.tsx                          [Phase 2->4] "/" Member silent remote
+                                                     (10s poll, pauses hidden)
+      host\
+        page.tsx                        [Phase 1->4] "/host" Admin soundbar player
+                                                     (3s poll, NEVER pauses)
+      api\
+        state\
+          route.ts                      [Phase 2] GET ?since=<v>&host=<0|1>
+        tracks\
+          route.ts                      [Phase 2] POST add YouTube link (oEmbed)
+          [id]\
+            route.ts                    [Phase 3] DELETE own track (Admin any)
+        action\
+          route.ts                      [Phase 2->4] POST trackId-guarded actions
+        team\
+          route.ts                      [Phase 3] GET 8 public profiles (no PINs)
+        auth\
+          login\
+            route.ts                    [Phase 3] POST PIN check + 5-try lockout
+
+    lib\
+      types.ts                          [Phase 2] Shared TypeScript interfaces
+      team.ts                           [Phase 2/3] Single edit point: 8 profiles,
+                                                    PINs, isAdmin, constants
+      db.ts                             [Phase 2] Cached Mongoose connection
+                                                    singleton + OfficeState model
+      youtube.ts                        [Phase 2] URL parser + server oEmbed
+      stateService.ts                   [Phase 2] Single-doc atomic mutateState
+      scheduler.ts                      [Phase 3] Pure LRP engine, ETA, skip math
+      auth.ts                           [Phase 3] HMAC-SHA256 token sign/verify
+      apiClient.ts                      [Phase 2/3] Typed browser fetch helper
+      youtube.test.ts                   [Phase 2] Vitest: URL parser tests
+      scheduler.test.ts                 [Phase 3/4] Vitest: LRP, ETA, skip, refund
+
+    components\
+      YouTubePlayer.tsx                 [Phase 1] Admin-only YT IFrame + fade
+      AddSongBar.tsx                    [Phase 2] Paste YT link + error messages
+      NowPlayingCard.tsx                [Phase 2/4] Synced hero + loading/play bar
+      ProfileLogin.tsx                  [Phase 3] 2x4 avatar grid + 4-digit PIN pad
+      MyTurnBanner.tsx                  [Phase 3] Playing / UP NEXT / #3 ~8m / Away
+      TurnQueuePanel.tsx                [Phase 3] Up Next (#pos, ~ETA, own delete)
+      RosterStrip.tsx                   [Phase 3] 8 avatars, online dot, queue, Away
+      ToastBanner.tsx                   [Phase 4] Ephemeral shared notifications
+
+
+================================================================================
+PHASE 0: CREATE NEXT.JS APP, INSTALL PACKAGES & BASIC CONFIG
+================================================================================
+Goal: Get a clean Next.js + TypeScript + Tailwind + Vitest workspace ready.
+
+NOTE ABOUT EXISTING .TXT FILES:
+  "create-next-app" refuses to run inside a folder that already has files.
+  Because VIBEBOX_PLAN.txt and BUILD_STEPS.txt are in c:\music-app, either:
+    Option A (simplest): Temporarily move the two .txt files to your parent
+    folder or a temp folder, run create-next-app in c:\music-app, then move
+    them back.
+    Option B: Create inside a temp subfolder (e.g. c:\music-app-tmp) and copy
+    everything into c:\music-app.
+
+Steps (Windows PowerShell):
+  1. Run create-next-app inside c:\music-app:
+       npx create-next-app@latest . --typescript --tailwind --eslint --app --src-dir --import-alias "@/*" --yes
+
+  2. Move VIBEBOX_PLAN.txt and BUILD_STEPS.txt back into c:\music-app (if moved).
+
+  3. Install the 2 runtime packages:
+       npm install mongoose lucide-react
+
+  4. Install the 1 dev package:
+       npm install -D vitest
+
+  5. Add test scripts to package.json inside "scripts":
+       "test": "vitest run",
+       "test:watch": "vitest"
+
+  6. Create vitest.config.ts at project root:
+       - Configure resolve.alias so "@/*" maps to "./src/*"
+       - Set test.environment to "node" (all our unit tests are pure logic!)
+
+  7. Create .env.example at project root (safe to commit):
+       MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/
+       MONGODB_DB=vibebox
+       SESSION_SECRET=replace-with-a-long-random-string
+
+  8. Confirm .gitignore contains:
+       .env*.local
+       .env
+
+  9. Update src/app/layout.tsx & src/app/globals.css:
+       - Page title: "VibeBox - Office Soundbar"
+       - Dark background default so the jukebox looks sharp immediately.
+
+CHECKPOINT (Phase 0 Done When):
+  - "npm run dev" starts cleanly on http://localhost:3000 with zero errors.
+  - "npm run build" passes.
+  - "package.json" lists mongodb, lucide-react, and vitest.
+
+
+================================================================================
+PHASE 1: SOUNDBAR PROOF (/host WITH A HARDCODED VIDEO)
+================================================================================
+Goal: Test real YouTube playback on the actual office soundbar laptop BEFORE
+      spending time on MongoDB or logins. Check audio, autoplay, and ads.
+
+Files to create/update:
+  [NEW] src/components/YouTubePlayer.tsx
+    - Loads https://www.youtube.com/iframe_api once cleanly (safe under React
+      Strict Mode double mount).
+    - Mounts YouTube IFrame Player (16:9, modest controls, playsinline: 1).
+    - Props: videoId, isPaused, isMuted, volume, maxDurationSec,
+             onPlaying(durationSec), onEnded(), onError(errorCode).
+    - Maps YT player states & error codes (2, 5, 100, 101, 150).
+    - Smooth ~1.5s volume fade-out helper before skipping / hitting max cap.
+
+  [NEW] src/app/host/page.tsx  (Phase 1 minimal version)
+    - Big "Start Soundbar Session" button (required once per day so Chrome/Edge
+      unlock autoplay audio).
+    - Plays 1 hardcoded YouTube video ID (plus a 2nd button to test switching
+      videoId and a known embed-blocked ID to see error 101/150 fire live).
+    - Shows live player status text (unstarted / buffering / playing / paused /
+      ended / error code), duration, currentTime, volume slider, mute, pause.
+
+CHECKPOINT (Phase 1 Done When):
+  - Open http://localhost:3000/host on the soundbar laptop.
+  - Click "Start Soundbar Session" -> real audio plays through the soundbar.
+  - Pause, mute, volume slider, and video-switch all work smoothly.
+  - You know whether YouTube ads play (depends on YouTube Premium sign-in).
+
+
+================================================================================
+PHASE 2: MONGODB ATLAS + ADD LINK + AUTO-ADVANCE
+================================================================================
+Goal: Wire the single-document MongoDB Atlas database, add YouTube links from
+      "/", auto-advance on "/host", enforce trackId idempotency, hostSeenAt
+      offline detection, and startedAt on actual PLAYING.
+
+One-time MongoDB Atlas Setup (~5 minutes):
+  1. Create a free M0 cluster in MongoDB Atlas.
+  2. Database Access -> Create a user + strong password (Read/Write).
+  3. Network Access -> Add IP (0.0.0.0/0 for cloud serverless, or server IP).
+  4. Connect -> Drivers -> copy the connection string.
+  5. Copy .env.example to .env.local and fill in:
+       MONGODB_URI=...
+       MONGODB_DB=vibebox
+       SESSION_SECRET=... (generate any long random string)
+
+Files to create/update:
+  [NEW] src/lib/types.ts
+    - QueuedTrack, NowPlayingTrack, OfficeStateDoc, PublicProfile,
+      ScheduledTrack, MyTurnStatus, ToastMessage, ApiStateResponse.
+
+  [NEW] src/lib/team.ts
+    - Constants:
+        MAX_SONGS_PER_USER      = 3
+        MAX_QUEUE_TOTAL         = 24
+        MAX_TRACK_DURATION_SEC  = 420   (7 minutes)
+        ESTIMATED_TRACK_SEC     = 225   (3:45 fallback for ~ETA)
+        HOST_ONLINE_WINDOW_MS   = 15000 (15 seconds)
+        ACTIVE_USER_WINDOW_MS   = 1800000 (30 minutes for skip votes)
+        PIN_MAX_ATTEMPTS        = 5
+        PIN_LOCKOUT_MS          = 300000 (5 minutes)
+    - Placeholder list of 8 hardcoded profiles (1 marked isAdmin: true).
+
+  [NEW] src/lib/db.ts
+    - Cached global MongoClient singleton (prevents connection explosion on
+      Next.js hot reload and Vercel serverless cold/warm reuse).
+    - Exports getStateCollection().
+
+  [NEW] src/lib/youtube.ts
+    - extractYouTubeId(input): handles watch?v=, youtu.be/, shorts/,
+      music.youtube.com/watch?v=, embed/, raw 11-char ID; strips &list=, &t=,
+      &index=, &si=. Returns null on invalid input.
+    - fetchYouTubeMetadata(videoId): calls keyless oEmbed server-side
+      (https://www.youtube.com/oembed?url=...&format=json) with safe timeout
+      and fallback thumbnail https://i.ytimg.com/vi/{id}/hqdefault.jpg.
+
+  [NEW] src/lib/youtube.test.ts
+    - Vitest tests for every supported URL format and invalid input.
+
+  [NEW] src/lib/stateService.ts
+    - Initializes single doc (_id: "office") if missing.
+    - mutateState(fn): optimistic concurrency loop using
+      findOneAndUpdate({ _id: "office", version: doc.version }, ...)
+      with up to 4 automatic retries on version conflict.
+    - Helpers: isHostOnline(state, now), createToast(msg, tone).
+    - (Uses simple FIFO fallback inside pickNext until Phase 3 swaps in LRP.)
+
+  [NEW] src/lib/apiClient.ts
+    - Typed fetch wrapper with Bearer token header (ready for Phase 3).
+
+  [NEW] src/app/api/state/route.ts
+    - GET /api/state?since=<version>&host=<0|1>
+    - Updates hostSeenAt when host=1.
+    - Returns { unchanged: true, version } if since === state.version.
+    - Else returns full snapshot + serverTime + hostOnline.
+
+  [NEW] src/app/api/tracks/route.ts
+    - POST /api/tracks { url }
+    - Validates URL -> calls server oEmbed -> checks duplicate (nowPlaying +
+      queue[]) -> checks max 3/user -> appends to queue[].
+    - If host is online AND nowPlaying === null: picks next immediately with
+      startedAt: null and playerState: "loading".
+
+  [NEW] src/app/api/action/route.ts
+    - POST /api/action { type, trackId?, ... }
+    - Phase 2 actions (all trackId-guarded!):
+        started      -> sets startedAt = now, playerState = "playing", durationSec
+        ended        -> clears nowPlaying, picks next if host online
+        failed       -> clears nowPlaying, picks next if host online
+        force_skip   -> clears nowPlaying, picks next if host online
+        toggle_pause -> toggles playing/paused and saves elapsedBeforePauseSec
+        toggle_mute  -> toggles isMuted
+        set_volume   -> clamps 0..100
+    - Ignores stale requests cleanly with { ignored: true } if trackId differs!
+
+  [NEW] src/components/AddSongBar.tsx
+    - Paste YouTube URL -> Add button -> clear inline error/success messages.
+
+  [NEW] src/components/NowPlayingCard.tsx
+    - Thumbnail, title, author, requester badge.
+    - Smooth local progress bar computed from startedAt + serverTime offset.
+    - Shows "Loading on soundbar..." while startedAt === null.
+
+  [NEW] src/app/page.tsx  (Phase 2 version - no login gate yet)
+    - Polls GET /api/state every 10s (pauses when document.hidden; refreshes
+      immediately on tab focus and after any action).
+    - Shows clear "Soundbar offline" banner if hostOnline === false.
+    - Renders NowPlayingCard + AddSongBar + simple waiting list.
+
+  [UPDATE] src/app/host/page.tsx
+    - Polls GET /api/state?host=1 every 3s (NEVER pauses when hidden!).
+    - Replaces hardcoded video ID with state.nowPlaying.
+    - Fires "started" on YT PLAYING, "ended" on ENDED / 7:00 cap, "failed" on
+      error. Uses a local ref guard so the same trackId never fires twice.
+
+CHECKPOINT (Phase 2 Done When):
+  - "npm test" passes youtube.test.ts.
+  - Add 2-3 YouTube links on "/" -> first one starts automatically on "/host".
+  - Progress bar stays on "Loading on soundbar..." until audio ACTUALLY starts.
+  - When song 1 ends, song 2 starts automatically with zero double-skip.
+  - Close "/host" tab -> wait ~15s -> "/" shows "Soundbar offline".
+  - Refreshing "/" or checking MongoDB Atlas shows ZERO history stored.
+
+
+================================================================================
+PHASE 3: 8 HARDCODED LOGINS + LRP TURN ORDER & ETA
+================================================================================
+Goal: Add the 8 hardcoded profiles with 5-try PIN lockout, lock down API
+      routes, and activate the Least-Recently-Played fair turn engine with
+      Turn # and ~ETA transparency.
+
+Files to create/update:
+  [UPDATE] src/lib/team.ts
+    - Replace placeholders with your 8 real names, emojis, colors, 4-digit PINs,
+      and mark 1 profile isAdmin: true.
+
+  [NEW] src/lib/auth.ts
+    - signToken(userId, isAdmin) / verifyToken(header) using Node crypto
+      HMAC-SHA256 + SESSION_SECRET (timing-safe comparison).
+    - requireAuth(req) and requireAdmin(req) helpers for API routes.
+
+  [NEW] src/app/api/team/route.ts
+    - GET /api/team -> returns ONLY public fields (id, name, avatar, color,
+      isAdmin). NEVER returns PINs.
+
+  [NEW] src/app/api/auth/login/route.ts
+    - POST /api/auth/login { userId, pin }
+    - Checks pinAttempts[userId].lockedUntil -> HTTP 429 + seconds remaining.
+    - On wrong PIN: increments count; at 5 -> locks for 5 min (429/401).
+    - On right PIN: clears pinAttempts[userId] -> returns { token, profile }.
+
+  [NEW] src/lib/scheduler.ts  (PURE - zero DB imports!)
+    - pickNextUser(queue, lastPlayedAt, awayUsers):
+        Least-Recently-Played rule:
+        1. smallest (lastPlayedAt[userId] ?? 0)  (0 = never played goes FIRST)
+        2. tie-break: oldest track.createdAt
+    - computeUpNextSchedule(state, nowMs):
+        Simulates LRP across a clone of queue[] + lastPlayedAt to return
+        [{ ...track, position: 1..N, etaSec }] — 100% stable & deterministic.
+    - computeMyTurn(nowPlaying, schedule, userId, awayUsers):
+        Returns state for MyTurnBanner (playing / up_next / waiting / away / empty).
+    - computeEligibleVoters(userSeenAt, awayUsers, ownerId, nowMs)
+    - computeSkipThreshold(eligibleCount)
+    - checkPinLockout(attempts, nowMs) / recordPinFailure(attempts, nowMs)
+
+  [NEW] src/lib/scheduler.test.ts
+    - Vitest tests for:
+        * LRP ordering + newcomer (0) priority + oldest-request tie-break
+        * no back-to-back when 2+ non-away users queued
+        * 1-user solo queue works cleanly
+        * turn refund restores previousLastPlayedAt
+        * skip threshold across 0..7 eligible users (excl. owner & away)
+        * 30-min active user window filtering
+        * MyTurnBanner & ~ETA math (incl. startedAt === null)
+        * 5-try / 5-min PIN lockout
+
+  [UPDATE] src/lib/stateService.ts & API routes
+    - Protect /api/state, /api/tracks, /api/tracks/[id], /api/action with
+      requireAuth (and requireAdmin for host=1, started, ended, failed,
+      force_skip, toggle_pause, toggle_mute, set_volume).
+    - Update userSeenAt[userId] on every authenticated /api/state call.
+    - Swap FIFO pickNext to use scheduler.ts pickNextUser; save
+      previousLastPlayedAt inside nowPlaying and set lastPlayedAt[userId] = now.
+    - Include computed upNext, myTurn, eligibleCount, skipThreshold in /api/state.
+
+  [NEW] src/app/api/tracks/[id]/route.ts
+    - DELETE /api/tracks/[id] -> owner can remove own pending track; Admin
+      can remove any pending track.
+
+  [NEW] src/components/ProfileLogin.tsx
+    - 2x4 avatar grid -> 4-digit PIN pad -> displays lockout countdown on 429.
+    - Saves token in localStorage (with a clean Logout button to switch user).
+
+  [NEW] src/components/MyTurnBanner.tsx
+    - Clear top banner:
+        "Your song is playing right now!"
+        "You're UP NEXT!"
+        "Your turn is #3 · ~8 min away (2 songs before you)"
+        "You're set to Away - your songs stay saved"
+        "No song queued - paste a YouTube link to join!"
+
+  [NEW] src/components/TurnQueuePanel.tsx
+    - Up Next list with #1, #2, #3..., ~ETA, owner avatar/color, and Delete
+      button strictly on the logged-in user's own tracks (or all for Admin).
+
+  [NEW] src/components/RosterStrip.tsx
+    - All 8 avatars with green active dot (30-min window), queued count (e.g.
+      2/3), and Away pill.
+
+  [UPDATE] src/app/page.tsx & src/app/host/page.tsx
+    - Require login via ProfileLogin (on /host, require isAdmin === true).
+    - Render MyTurnBanner, TurnQueuePanel, RosterStrip.
+
+CHECKPOINT (Phase 3 Done When):
+  - "npm test" passes BOTH youtube.test.ts and scheduler.test.ts.
+  - GET /api/team returns 8 profiles with ZERO PIN fields.
+  - Entering wrong PIN 5 times locks that profile for 5 minutes (HTTP 429).
+  - Test with 2 users: User A adds 3 songs -> User B adds 1 song while A #1
+    plays -> User B immediately becomes #1 UP NEXT with accurate ~ETA.
+  - User A cannot delete User B's pending track (Admin can).
+
+
+================================================================================
+PHASE 4: SKIP VOTE, PULL MY SONG, AWAY & BLOCKED-VIDEO TURN REFUND
+================================================================================
+Goal: Finish every anti-fight feature and harden real-world edge cases.
+
+Files to update/create:
+  [NEW] src/components/ToastBanner.tsx
+    - Shows ephemeral state.lastToast (auto-hides after ~6s on client).
+
+  [UPDATE] src/app/api/action/route.ts & src/lib/stateService.ts
+    - Add member actions (all trackId-guarded where applicable):
+        vote_skip     -> rejects if caller is owner or away; idempotent toggle
+                         in skipVotes[]; if skipVotes.length >= threshold ->
+                         clears nowPlaying, posts toast, picks next!
+        pull_my_song  -> only allowed if caller === nowPlaying.userId; instant
+                         skip, posts toast, picks next!
+        toggle_away   -> toggles caller in awayUsers[]; keeps queued songs
+                         intact; if nowPlaying is idle & user returns, picks next!
+    - Upgrade "failed" (Admin only, trackId-guarded):
+        Restores lastPlayedAt[nowPlaying.userId] = nowPlaying.previousLastPlayedAt
+        Sets toast: "YouTube blocked <name>'s video - skipped & turn refunded!"
+        Picks next playable track automatically.
+
+  [UPDATE] src/components/NowPlayingCard.tsx
+    - Add Skip Vote button showing live count e.g. "Skip (1/4)" (or disabled
+      label for owner).
+    - Show "Pull My Song" button when logged-in user owns the playing song.
+    - Show "Away / Back" toggle button.
+
+  [UPDATE] src/app/host/page.tsx
+    - Add keyboard shortcuts on /host:
+        Space -> toggle pause (only when not typing in the URL input!)
+        M     -> toggle mute
+    - Confirm 7:00 max duration cap triggers soft 1.5s fade-out -> "ended".
+
+CHECKPOINT (Phase 4 Done When):
+  - Voting skip as the song owner is rejected; voting twice counts once.
+  - Hitting skip threshold smoothly fades/skips to the next fair person.
+  - Owner clicking "Pull My Song" skips immediately.
+  - Marking a user "Away" skips their turn while keeping their queued songs;
+    turning "Away" off puts them right back in the front of the queue.
+  - Playing a known embed-blocked video (error 101/150) auto-skips in ~1s,
+    shows the refund toast, and keeps that user at the front of the queue.
+
+
+================================================================================
+PHASE 5: FINAL VERIFICATION & DEPLOYMENT
+================================================================================
+1. Run automated checks:
+     npm test
+     npm run build
+   Both MUST pass with zero errors and zero TypeScript issues.
+
+2. Run full manual multi-user test:
+   - /host logged in as Admin (soundbar laptop).
+   - 2-3 member accounts logged in via separate browser profiles/incognito.
+   - Verify: add -> auto-play -> startedAt waits for PLAYING -> newcomer jumps
+     ahead -> Turn # & ~ETA match -> skip vote -> Pull My Song -> Away ->
+     blocked video refund -> double-skip safety -> Soundbar offline banner ->
+     5-try PIN lockout -> MongoDB Atlas shows 1 doc only with zero history.
+
+3. Deploy (pick the option that fits your office):
+   - Option A (Vercel): Push to GitHub -> Import in Vercel -> add env vars:
+       MONGODB_URI, MONGODB_DB, SESSION_SECRET -> Deploy.
+     Note: Vercel Hobby is strictly for personal/non-commercial use; use Pro
+     for company/office apps if required.
+   - Option B (Self-host on an office VM/server):
+       npm run build
+       npm start
+     (Set the same 3 environment variables on that machine.)
+
+4. Share the single URL with your 8 teammates! (Note: ads play on the soundbar
+   unless the /host browser is signed into YouTube Premium; check YouTube's
+   workplace playback terms as needed.)
+
+================================================================================
+QUICK REFERENCE: COMMON COMMANDS
+================================================================================
+  npm run dev         Start local dev server (http://localhost:3000)
+  npm test            Run Vitest unit tests once
+  npm run test:watch  Run Vitest in watch mode while coding
+  npm run build       Type-check + build production Next.js app
+  npm start           Run built production app locally / self-hosted
+================================================================================
+

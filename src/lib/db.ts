@@ -1,0 +1,122 @@
+import mongoose, { Schema, type Model } from "mongoose";
+import type { OfficeStateDoc } from "@/lib/types";
+
+const QueuedTrackSchema = new Schema(
+  {
+    trackId: { type: String, required: true },
+    videoId: { type: String, required: true },
+    title: { type: String, required: true },
+    author: { type: String, required: true },
+    thumbnail: { type: String, required: true },
+    userId: { type: String, required: true },
+    createdAt: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const NowPlayingSchema = new Schema(
+  {
+    trackId: { type: String, required: true },
+    videoId: { type: String, required: true },
+    title: { type: String, required: true },
+    author: { type: String, required: true },
+    thumbnail: { type: String, required: true },
+    userId: { type: String, required: true },
+    createdAt: { type: Number, required: true },
+    playerState: {
+      type: String,
+      enum: ["loading", "playing", "paused"],
+      required: true,
+    },
+    startedAt: { type: Number, default: null },
+    elapsedBeforePauseSec: { type: Number, default: 0 },
+    durationSec: { type: Number, default: null },
+    isMuted: { type: Boolean, default: false },
+    volume: { type: Number, default: 75 },
+    skipVotes: { type: [String], default: [] },
+    previousLastPlayedAt: { type: Number, default: 0 },
+  },
+  { _id: false }
+);
+
+const ToastSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    message: { type: String, required: true },
+    tone: { type: String, enum: ["info", "warning", "success"], required: true },
+    createdAt: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const OfficeStateSchema = new Schema<OfficeStateDoc>(
+  {
+    _id: { type: String, default: "office" },
+    version: { type: Number, required: true, default: 1 },
+    hostSeenAt: { type: Number, default: null },
+    nowPlaying: { type: NowPlayingSchema, default: null },
+    queue: { type: [QueuedTrackSchema], default: [] },
+    lastPlayedAt: { type: Schema.Types.Mixed, default: {} },
+    awayUsers: { type: [String], default: [] },
+    userSeenAt: { type: Schema.Types.Mixed, default: {} },
+    pinAttempts: { type: Schema.Types.Mixed, default: {} },
+    lastToast: { type: ToastSchema, default: null },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  {
+    collection: "state",
+    versionKey: false,
+    minimize: false,
+  }
+);
+
+export const OfficeStateModel: Model<OfficeStateDoc> =
+  (mongoose.models.OfficeState as Model<OfficeStateDoc> | undefined) ??
+  mongoose.model<OfficeStateDoc>("OfficeState", OfficeStateSchema);
+
+interface MongooseCache {
+  conn: typeof mongoose | null;
+  promise: Promise<typeof mongoose> | null;
+}
+
+declare global {
+  var __vibeboxMongooseCache: MongooseCache | undefined;
+}
+
+const cache: MongooseCache = globalThis.__vibeboxMongooseCache ?? {
+  conn: null,
+  promise: null,
+};
+globalThis.__vibeboxMongooseCache = cache;
+
+export async function connectDB(): Promise<typeof mongoose> {
+  if (cache.conn) {
+    return cache.conn;
+  }
+
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error(
+      "MONGODB_URI is not set. Add it to .env.local (see .env.example)."
+    );
+  }
+
+  const dbName = process.env.MONGODB_DB || "vibebox";
+
+  if (!cache.promise) {
+    cache.promise = mongoose
+      .connect(uri, {
+        dbName,
+        bufferCommands: false,
+        maxPoolSize: 5,
+      })
+      .catch((err) => {
+        cache.promise = null;
+        throw err;
+      });
+  }
+
+  cache.conn = await cache.promise;
+  return cache.conn;
+}
+
