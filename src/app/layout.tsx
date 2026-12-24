@@ -1,15 +1,38 @@
 import type { Metadata } from "next";
+import { Inter, Noto_Sans_Malayalam } from "next/font/google";
 import "./globals.css";
 
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const notoMalayalam = Noto_Sans_Malayalam({
+  subsets: ["malayalam"],
+  weight: ["500", "600", "700", "800"],
+  variable: "--font-malayalam",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "VibeBox — Office Soundbar",
+  title: "പാട്ടുപെട്ടി — Office Soundbar",
   description: "Fair, zero-history office soundbar jukebox.",
+  icons: {
+    icon: "/logo.webp",
+    shortcut: "/logo.webp",
+    apple: "/logo.webp",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className="h-full antialiased dark">
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">
+    <html
+      lang="en"
+      className={`h-full antialiased ${inter.variable} ${notoMalayalam.variable}`}
+    >
+      <body className="min-h-full flex flex-col bg-[#EBEAE8] text-[#1A1A1A] font-sans">
         {children}
       </body>
     </html>

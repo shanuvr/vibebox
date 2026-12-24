@@ -3,6 +3,7 @@ import type {
   ApiStateResponse,
   PublicProfile,
   QueuedTrack,
+  SearchApiResponse,
 } from "@/lib/types";
 
 const TOKEN_STORAGE_KEY = "vibebox_token";
@@ -144,6 +145,43 @@ export async function deleteTrack(
     headers: buildHeaders(),
   });
   return parseJson(res);
+}
+
+export async function searchYouTube(
+  query: string,
+  signal?: AbortSignal
+): Promise<SearchApiResponse> {
+  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {
+    method: "GET",
+    headers: buildHeaders(),
+    cache: "no-store",
+    signal,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<SearchApiResponse>;
+  if (!res.ok) {
+    if (data.configured === false) {
+      return {
+        results: [],
+        cached: false,
+        configured: false,
+        error:
+          data.error ||
+          "Song search isn't configured yet. Paste a YouTube link directly!",
+      };
+    }
+    throw new ApiError(
+      data.error || `Search failed (${res.status}).`,
+      res.status
+    );
+  }
+  return {
+    results: data.results ?? [],
+    cached: Boolean(data.cached),
+    configured: data.configured !== false,
+    source: data.source,
+    resolvedFromSpotify: data.resolvedFromSpotify,
+    error: data.error,
+  };
 }
 
 export async function sendAction(

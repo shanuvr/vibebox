@@ -8,18 +8,66 @@ import {
   computeUpNextSchedule,
   pickNextTrackIndex,
 } from "@/lib/scheduler";
-import { HOST_ONLINE_WINDOW_MS } from "@/lib/team";
+import {
+  FALLBACK_USER_ID,
+  HOST_ONLINE_WINDOW_MS,
+  IDLE_FALLBACK_TRACKS,
+} from "@/lib/constants";
 import type {
   ApiStateSnapshot,
+  DailyStatsDoc,
   NowPlayingTrack,
   OfficeStateDoc,
   QueuedTrack,
   ToastMessage,
+  UserDailyStats,
 } from "@/lib/types";
 
 const STATE_ID = "office" as const;
 const MAX_CONFLICT_RETRIES = 5;
 const USER_HEARTBEAT_WRITE_GAP_MS = 60_000; // avoid DB write on every 10s poll
+
+export function getTodayKey(now = Date.now()): string {
+  const d = new Date(now);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function normalizeDailyStats(
+  stats: DailyStatsDoc | undefined,
+  now = Date.now()
+): DailyStatsDoc {
+  const today = getTodayKey(now);
+  if (!stats || stats.date !== today || !stats.byUser) {
+    return { date: today, byUser: {} };
+  }
+  return stats;
+}
+
+export function bumpDailyStat(
+  stats: DailyStatsDoc | undefined,
+  userId: string,
+  field: keyof UserDailyStats,
+  now = Date.now()
+): DailyStatsDoc {
+  if (!userId || userId === FALLBACK_USER_ID) {
+    return normalizeDailyStats(stats, now);
+  }
+  const base = normalizeDailyStats(stats, now);
+  const prev = base.byUser[userId] ?? { queued: 0, played: 0, skipped: 0 };
+  return {
+    date: base.date,
+    byUser: {
+      ...base.byUser,
+      [userId]: {
+        ...prev,
+        [field]: (prev[field] ?? 0) + 1,
+      },
+    },
+  };
+}
 
 export function createInitialState(now = Date.now()): OfficeStateDoc {
   return {
@@ -33,6 +81,9 @@ export function createInitialState(now = Date.now()): OfficeStateDoc {
     userSeenAt: {},
     pinAttempts: {},
     lastToast: null,
+    priorityTrackId: null,
+    fallbackEnabled: false,
+    dailyStats: { date: getTodayKey(now), byUser: {} },
     updatedAt: new Date(now),
   };
 }
@@ -70,18 +121,56 @@ export function pickNextTrackFromState(
   nowPlaying: NowPlayingTrack | null;
   queue: QueuedTrack[];
   lastPlayedAt: Record<string, number>;
+  priorityTrackId: string | null;
 } {
   const nextIndex = pickNextTrackIndex(
     state.queue ?? [],
     state.lastPlayedAt ?? {},
-    state.awayUsers ?? []
+    state.awayUsers ?? [],
+    state.priorityTrackId ?? null
   );
 
+  const prevNP = options?.preserveVolumeFrom;
+
   if (nextIndex === -1) {
+    if (state.fallbackEnabled && IDLE_FALLBACK_TRACKS.length > 0) {
+      const prevVideoId = prevNP?.isFallback ? prevNP.videoId : null;
+      const prevIdx = IDLE_FALLBACK_TRACKS.findIndex(
+        (t) => t.videoId === prevVideoId
+      );
+      const nextFallback =
+        IDLE_FALLBACK_TRACKS[(prevIdx + 1) % IDLE_FALLBACK_TRACKS.length];
+
+      return {
+        nowPlaying: {
+          trackId: `fallback-${nextFallback.videoId}-${now}`,
+          videoId: nextFallback.videoId,
+          title: nextFallback.title,
+          author: nextFallback.author,
+          thumbnail: nextFallback.thumbnail,
+          userId: FALLBACK_USER_ID,
+          createdAt: now,
+          playerState: "loading",
+          startedAt: null,
+          elapsedBeforePauseSec: 0,
+          durationSec: null,
+          isMuted: prevNP?.isMuted ?? false,
+          volume: prevNP?.volume ?? 75,
+          skipVotes: [],
+          previousLastPlayedAt: 0,
+          isFallback: true,
+        },
+        queue: state.queue ?? [],
+        lastPlayedAt: { ...(state.lastPlayedAt ?? {}) },
+        priorityTrackId: null,
+      };
+    }
+
     return {
       nowPlaying: null,
       queue: state.queue ?? [],
       lastPlayedAt: { ...(state.lastPlayedAt ?? {}) },
+      priorityTrackId: null,
     };
   }
 
@@ -97,7 +186,11 @@ export function pickNextTrackFromState(
     [nextTrack.userId]: now,
   };
 
-  const prevNP = options?.preserveVolumeFrom;
+  const clearedPriority =
+    state.priorityTrackId && state.priorityTrackId === nextTrack.trackId
+      ? null
+      : state.priorityTrackId ?? null;
+
   const nowPlaying: NowPlayingTrack = {
     ...nextTrack,
     playerState: "loading",
@@ -108,12 +201,14 @@ export function pickNextTrackFromState(
     volume: prevNP?.volume ?? 75,
     skipVotes: [],
     previousLastPlayedAt: prevLastPlayed,
+    isFallback: false,
   };
 
   return {
     nowPlaying,
     queue: remaining,
     lastPlayedAt: nextLastPlayedAt,
+    priorityTrackId: clearedPriority,
   };
 }
 
@@ -250,7 +345,8 @@ export function toApiSnapshot(
     lastPlayedAt,
     awayUsers,
     nowPlaying,
-    now
+    now,
+    state.priorityTrackId ?? null
   );
   const myTurn = computeMyTurn(nowPlaying, upNext, callerUserId, awayUsers);
   const activeUserIds = computeActiveUserIds(userSeenAt, now);
@@ -278,6 +374,9 @@ export function toApiSnapshot(
     lastPlayedAt,
     userSeenAt,
     lastToast: state.lastToast ?? null,
+    priorityTrackId: state.priorityTrackId ?? null,
+    fallbackEnabled: Boolean(state.fallbackEnabled),
+    dailyStats: normalizeDailyStats(state.dailyStats, now),
     serverTime: now,
   };
 }

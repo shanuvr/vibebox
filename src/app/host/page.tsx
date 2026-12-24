@@ -1,20 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import {
-  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   LogOut,
   Pause,
   Play,
   Radio,
   SkipForward,
+  Trophy,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { AddSongBar } from "@/components/AddSongBar";
+import { LeaderboardModal } from "@/components/LeaderboardModal";
+import { MemberAvatar } from "@/components/MemberAvatar";
 import { ProfileLogin } from "@/components/ProfileLogin";
 import { RosterStrip } from "@/components/RosterStrip";
+import { SongSearchModal } from "@/components/SongSearchModal";
 import { ToastBanner } from "@/components/ToastBanner";
 import { TurnQueuePanel } from "@/components/TurnQueuePanel";
 import { YouTubePlayer, type YTStatus } from "@/components/YouTubePlayer";
@@ -61,10 +64,15 @@ export default function HostPage() {
   }>({ trackId: null, currentTime: 0, durationSec: 0 });
   const [serverError, setServerError] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logOpen, setLogOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
 
   const versionRef = useRef<number | null>(null);
   const startedReportedRef = useRef<string | null>(null);
   const finishReportedRef = useRef<string | null>(null);
+  const startQueueBusyRef = useRef(false);
+  const lastSeekSyncAtRef = useRef(0);
   const nowPlayingRef = useRef(snapshot?.nowPlaying ?? null);
 
   useEffect(() => {
@@ -227,10 +235,10 @@ export default function HostPage() {
   const handleError = useCallback(
     async (code: number, message: string) => {
       const active = nowPlayingRef.current;
+      pushLog(`ERROR ${code}: ${message}`, "error");
       if (!active || finishReportedRef.current === active.trackId) return;
       finishReportedRef.current = active.trackId;
 
-      pushLog(`ERROR ${code}: ${message} — refunding turn`, "error");
       try {
         await sendAction({
           type: "failed",
@@ -253,15 +261,51 @@ export default function HostPage() {
     setStatus(next);
   }, []);
 
-  const handleProgress = useCallback((cur: number, dur: number) => {
-    const active = nowPlayingRef.current;
-    if (!active) return;
-    setProgress({
-      trackId: active.trackId,
-      currentTime: cur,
-      durationSec: dur > 0 ? dur : active.durationSec ?? 0,
-    });
-  }, []);
+  const handleProgress = useCallback(
+    (cur: number, dur: number) => {
+      const active = nowPlayingRef.current;
+      if (!active) return;
+      setProgress({
+        trackId: active.trackId,
+        currentTime: cur,
+        durationSec: dur > 0 ? dur : active.durationSec ?? 0,
+      });
+
+      // Auto-sync real seeks (scrubbing backward/forward > 3.5s) to all members
+      const now = Date.now();
+      if (now - lastSeekSyncAtRef.current < 2000) return;
+
+      const expected =
+        active.playerState === "playing" && active.startedAt !== null
+          ? (active.elapsedBeforePauseSec ?? 0) +
+            Math.max(0, (now - active.startedAt) / 1000)
+          : active.elapsedBeforePauseSec ?? 0;
+
+      if (Math.abs(cur - expected) > 3.5 && active.startedAt !== null) {
+        lastSeekSyncAtRef.current = now;
+        const targetPos = Math.max(0, cur);
+        // Optimistically update local ref so we don't fire duplicate seek calls
+        nowPlayingRef.current = {
+          ...active,
+          elapsedBeforePauseSec: targetPos,
+          startedAt: active.playerState === "playing" ? now : null,
+        };
+        sendAction({
+          type: "seek",
+          trackId: active.trackId,
+          positionSec: targetPos,
+        })
+          .then(() => {
+            pushLog(`Synced seek to ${formatTime(targetPos)}`, "info");
+            void loadState(true);
+          })
+          .catch(() => {
+            // retry if user seeks again
+          });
+      }
+    },
+    [loadState, pushLog]
+  );
 
   const handleTogglePause = useCallback(async () => {
     const active = nowPlayingRef.current;
@@ -284,13 +328,19 @@ export default function HostPage() {
     void loadState(true);
   }, [loadState]);
 
-  // Keyboard shortcuts on /host: Space = pause/resume, M = mute
+  // Keyboard shortcuts on /host: Space = pause/resume, M = mute, / = add song
   useEffect(() => {
-    if (!profile || !sessionStarted) return;
+    if (!profile) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (!sessionStarted) return;
       if (e.code === "Space") {
         e.preventDefault();
         void handleTogglePause();
@@ -309,10 +359,53 @@ export default function HostPage() {
     void loadState(true);
   };
 
+  const handleToggleFallback = async () => {
+    await sendAction({ type: "toggle_fallback" });
+    void loadState(true);
+  };
+
+  // Automatically kick off #1 from the waiting queue whenever Host is live & idle
+  const waitingCount = snapshot?.queue?.length ?? 0;
+  const fallbackOn = Boolean(snapshot?.fallbackEnabled);
+  useEffect(() => {
+    if (!profile || !sessionStarted || snapshot?.nowPlaying) {
+      startQueueBusyRef.current = false;
+      return;
+    }
+    if (waitingCount === 0 && !fallbackOn) return;
+    if (startQueueBusyRef.current) return;
+
+    startQueueBusyRef.current = true;
+    sendAction({ type: "start_queue" })
+      .then(() => loadState(true))
+      .catch(() => {
+        // retry on next poll
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          startQueueBusyRef.current = false;
+        }, 1500);
+      });
+  }, [profile, sessionStarted, snapshot?.nowPlaying, waitingCount, fallbackOn, loadState]);
+
+  // Live Browser Tab Title Sync
+  useEffect(() => {
+    const np = snapshot?.nowPlaying;
+    if (np) {
+      const prefix = np.playerState === "paused" ? "⏸" : "🎵";
+      document.title = `${prefix} ${np.title} — പാട്ടുപെട്ടി Host`;
+    } else {
+      document.title = "പാട്ടുപെട്ടി Host — Office Soundbar";
+    }
+    return () => {
+      document.title = "പാട്ടുപെട്ടി — Office Soundbar";
+    };
+  }, [snapshot?.nowPlaying]);
+
   if (!hydrated) {
     return (
-      <main className="flex min-h-screen items-center justify-center text-sm text-zinc-500">
-        Loading VibeBox Host...
+      <main className="flex min-h-screen items-center justify-center text-sm font-medium text-[#5F5C57]">
+        Loading പാട്ടുപെട്ടി Host...
       </main>
     );
   }
@@ -339,37 +432,74 @@ export default function HostPage() {
     durationSec > 0 ? Math.min(100, (currentTime / durationSec) * 100) : 0;
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-            <Radio className="h-5 w-5" />
+    <main className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3 overflow-x-hidden px-3 py-3 sm:px-5 lg:h-dvh lg:overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex shrink-0 items-center gap-3">
+          <div className="h-10 w-10 shrink-0">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.webp"
+              alt="പാട്ടുപെട്ടി"
+              className="h-full w-full object-contain mix-blend-multiply"
+            />
           </div>
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
-              VibeBox Host — Soundbar Player
+            <h1
+              className="neu-brand-title text-xl leading-tight font-extrabold"
+              style={{ fontFamily: "var(--font-malayalam), var(--font-sans)" }}
+            >
+              പാട്ടു<span className="text-[#E8481C]">പെട്ടി</span>
             </h1>
-            <p className="text-xs text-zinc-400">
-              {profile.avatar} {profile.name} (Admin) · Polling 3s · Max 7:00 ·{" "}
-              <kbd className="rounded bg-zinc-800 px-1 py-0.5 text-[10px] text-zinc-300">Space</kbd>{" "}
+            <p className="mt-0.5 text-[10px] font-medium text-[#5F5C57]">
+              {profile.name} (Host) ·{" "}
+              <kbd className="neu-r-sm rounded px-1 py-0.5 text-[9px] font-bold text-[#1A1A1A]">
+                Space
+              </kbd>{" "}
               pause,{" "}
-              <kbd className="rounded bg-zinc-800 px-1 py-0.5 text-[10px] text-zinc-300">M</kbd>{" "}
+              <kbd className="neu-r-sm rounded px-1 py-0.5 text-[9px] font-bold text-[#1A1A1A]">
+                M
+              </kbd>{" "}
               mute
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+
+        {profiles.length > 0 && (
+          <div className="order-3 w-full lg:order-2 lg:w-auto lg:min-w-0">
+            <RosterStrip
+              profiles={profiles}
+              activeUserIds={snapshot?.activeUserIds ?? []}
+              awayUsers={snapshot?.awayUsers ?? []}
+              queue={snapshot?.queue ?? []}
+              nowPlayingUserId={snapshot?.nowPlaying?.userId ?? null}
+            />
+          </div>
+        )}
+
+        <div className="order-2 flex shrink-0 items-center gap-2 lg:order-3">
+          <div className="neu-r-sm hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-[#5F5C57] sm:flex">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                sessionStarted ? "bg-[#16A34A]" : "bg-[#B8B5AF]"
+              }`}
+            />
+            <span>{sessionStarted ? "Live" : "Standby"}</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setLeaderboardOpen(true)}
+            aria-label="DJ Leaderboard"
+            title="Today's DJ Leaderboard"
+            className="neu-btn flex h-8 w-8 items-center justify-center rounded-full text-[#5F5C57]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Member View
-          </Link>
+            <Trophy className="h-3.5 w-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-zinc-800"
+            className="neu-btn inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-[#5F5C57]"
           >
             <LogOut className="h-3.5 w-3.5" />
             Logout
@@ -378,25 +508,25 @@ export default function HostPage() {
       </header>
 
       {serverError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+        <div className="neu-in-sm shrink-0 rounded-2xl px-4 py-2 text-xs font-semibold text-[#C93A12]">
           {serverError}
         </div>
       )}
 
       <ToastBanner toast={snapshot?.lastToast ?? null} />
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <section className="flex flex-col gap-4 lg:col-span-2">
+      <div className="grid min-w-0 flex-1 grid-cols-1 gap-3.5 sm:gap-4 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_380px]">
+        <section className="flex min-w-0 flex-col gap-3 lg:min-h-0">
           {!sessionStarted ? (
-            <div className="flex aspect-video w-full flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-zinc-700 bg-zinc-900/60 p-6 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+            <div className="neu-r-lg flex min-h-[240px] flex-1 flex-col items-center justify-center gap-4 rounded-[28px] p-6 text-center lg:min-h-0">
+              <div className="neu-in-md flex h-14 w-14 items-center justify-center rounded-full text-[#E8481C]">
                 <Play className="ml-0.5 h-6 w-6" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-lg font-medium text-zinc-100">
+                <h2 className="text-lg font-extrabold tracking-[-0.03em] text-[#1A1A1A]">
                   Start Soundbar Session
                 </h2>
-                <p className="max-w-sm text-sm text-zinc-400">
+                <p className="max-w-sm text-xs font-medium text-[#5F5C57]">
                   Click once so your browser unlocks continuous audio playback on
                   this laptop for the whole day.
                 </p>
@@ -406,83 +536,116 @@ export default function HostPage() {
                 onClick={() => {
                   setSessionStarted(true);
                   pushLog("Soundbar session started", "success");
+                  void sendAction({ type: "start_queue" }).then(() =>
+                    loadState(true)
+                  );
                 }}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                className="neu-btn-accent inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold"
               >
                 <Play className="h-4 w-4" />
                 Start Soundbar Session
               </button>
             </div>
           ) : (
-            <YouTubePlayer
-              videoId={nowPlaying?.videoId ?? null}
-              isPaused={isPaused}
-              isMuted={isMuted}
-              volume={volume}
-              maxDurationSec={MAX_TRACK_DURATION_SEC}
-              onStatusChange={handleStatusChange}
-              onPlaying={handlePlaying}
-              onEnded={handleEnded}
-              onError={handleError}
-              onProgress={handleProgress}
-            />
+            <div className="neu-in-md min-h-[240px] flex-1 overflow-hidden rounded-[28px] p-2 lg:min-h-0">
+              <YouTubePlayer
+                videoId={nowPlaying?.videoId ?? null}
+                isPaused={isPaused}
+                isMuted={isMuted}
+                volume={volume}
+                maxDurationSec={MAX_TRACK_DURATION_SEC}
+                fill
+                onStatusChange={handleStatusChange}
+                onPlaying={handlePlaying}
+                onEnded={handleEnded}
+                onError={handleError}
+                onProgress={handleProgress}
+              />
+            </div>
           )}
 
-          <div className="flex flex-col gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+          <div className="neu-r-md flex shrink-0 flex-col gap-2.5 rounded-[24px] px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-zinc-100">
+                <p className="truncate text-sm font-extrabold tracking-[-0.02em] text-[#1A1A1A]">
                   {nowPlaying ? nowPlaying.title : "Queue idle — add a song"}
                 </p>
-                <p className="truncate text-xs text-zinc-400">
-                  {nowPlaying
-                    ? `${owner ? `${owner.avatar} ${owner.name} · ` : ""}${nowPlaying.author}`
-                    : "Waiting for next track"}
-                </p>
+                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] font-medium text-[#5F5C57]">
+                  {nowPlaying ? (
+                    <>
+                      {owner && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EBEAE8] py-0.5 pl-0.5 pr-2 text-[10px] font-bold text-[#1A1A1A] ring-1 ring-[#B8B5AF]/50">
+                          <MemberAvatar profile={owner} size="sm" />
+                          <span>{owner.name}</span>
+                        </span>
+                      )}
+                      <span className="truncate">{nowPlaying.author}</span>
+                    </>
+                  ) : (
+                    <span>Waiting for next track</span>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 {nowPlaying && (snapshot?.skipThreshold ?? 0) > 0 && (
-                  <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-300">
-                    Skip votes: {(nowPlaying.skipVotes ?? []).length}/
+                  <span className="neu-in-sm rounded-full px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-[#5F5C57]">
+                    Skip: {(nowPlaying.skipVotes ?? []).length}/
                     {snapshot?.skipThreshold}
                   </span>
                 )}
                 <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide ${
+                  className={`neu-r-sm inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] ${
                     status === "playing"
-                      ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                      ? "text-[#16A34A]"
                       : status === "error"
-                      ? "bg-red-500/15 text-red-300 ring-1 ring-red-500/30"
+                      ? "text-[#C93A12]"
                       : status === "buffering"
-                      ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
-                      : "bg-zinc-800 text-zinc-300"
+                      ? "text-[#E8481C]"
+                      : "text-[#5F5C57]"
                   }`}
                 >
+                  {status === "playing" && nowPlaying ? (
+                    <span className="eq-bars-xs" aria-hidden="true">
+                      <span className="eq-bar" />
+                      <span className="eq-bar" />
+                      <span className="eq-bar" />
+                    </span>
+                  ) : (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        status === "error"
+                          ? "bg-[#C93A12]"
+                          : status === "buffering"
+                          ? "bg-[#E8481C]"
+                          : "bg-[#B8B5AF]"
+                      }`}
+                    />
+                  )}
                   {nowPlaying ? status : "idle"}
                 </span>
               </div>
             </div>
 
             <div className="space-y-1">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div className="neu-in-sm h-1.5 w-full overflow-hidden rounded-full">
                 <div
-                  className="h-full rounded-full bg-emerald-400 transition-[width] duration-300"
+                  className="h-full rounded-full bg-[#E8481C] transition-[width] duration-300"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
-              <div className="flex justify-between text-xs tabular-nums text-zinc-400">
+              <div className="flex justify-between text-[10px] font-semibold tabular-nums text-[#8D8A85]">
                 <span>{formatTime(currentTime)}</span>
                 <span>{formatTime(durationSec)}</span>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={!sessionStarted || !nowPlaying}
                   onClick={() => void handleTogglePause()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                  className="neu-btn-accent inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {isPaused ? (
                     <>
@@ -498,9 +661,22 @@ export default function HostPage() {
                   type="button"
                   disabled={!sessionStarted || !nowPlaying}
                   onClick={() => void handleForceSkip()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="neu-btn inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <SkipForward className="h-3.5 w-3.5" /> Force Skip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleFallback()}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold transition ${
+                    snapshot?.fallbackEnabled
+                      ? "neu-in-sm text-[#16A34A]"
+                      : "neu-btn text-[#5F5C57]"
+                  }`}
+                  title="Auto-play chill lofi radio when queue is empty"
+                >
+                  <Radio className="h-3 w-3" />
+                  <span className="hidden sm:inline">Never Silent</span>
                 </button>
               </div>
 
@@ -509,13 +685,15 @@ export default function HostPage() {
                   type="button"
                   disabled={!sessionStarted || !nowPlaying}
                   onClick={() => void handleToggleMute()}
-                  className="rounded-lg border border-zinc-700 bg-zinc-800 p-2 text-zinc-200 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  className={`flex h-8 w-8 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${
+                    isMuted ? "neu-in-sm text-[#C93A12]" : "neu-btn text-[#1A1A1A]"
+                  }`}
                   aria-label={isMuted ? "Unmute" : "Mute"}
                 >
                   {isMuted ? (
-                    <VolumeX className="h-4 w-4 text-red-400" />
+                    <VolumeX className="h-3.5 w-3.5" />
                   ) : (
-                    <Volume2 className="h-4 w-4" />
+                    <Volume2 className="h-3.5 w-3.5" />
                   )}
                 </button>
                 <input
@@ -525,66 +703,103 @@ export default function HostPage() {
                   value={isMuted ? 0 : volume}
                   onChange={(e) => void handleVolumeChange(Number(e.target.value))}
                   disabled={!sessionStarted || !nowPlaying}
-                  className="h-1.5 w-28 cursor-pointer accent-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="neu-range w-24 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 sm:w-28"
                   aria-label="Volume"
                 />
-                <span className="w-8 text-right text-xs tabular-nums text-zinc-400">
+                <span className="w-8 text-right text-[11px] font-extrabold tabular-nums text-[#1A1A1A]">
                   {isMuted ? 0 : volume}%
                 </span>
               </div>
             </div>
           </div>
-
-          <AddSongBar onAdded={() => void loadState(true)} />
         </section>
 
-        <aside className="flex flex-col gap-4">
-          {profiles.length > 0 && (
-            <RosterStrip
+        <aside className="flex min-w-0 flex-col gap-3 lg:min-h-0">
+          <div className="flex-1 lg:min-h-0">
+            <TurnQueuePanel
+              upNext={snapshot?.upNext ?? []}
               profiles={profiles}
-              activeUserIds={snapshot?.activeUserIds ?? []}
-              awayUsers={snapshot?.awayUsers ?? []}
-              queue={snapshot?.queue ?? []}
-              nowPlayingUserId={snapshot?.nowPlaying?.userId ?? null}
+              currentUserId={profile.id}
+              isAdmin
+              onAddClick={() => setSearchOpen(true)}
+              onChanged={() => void loadState(true)}
             />
-          )}
+          </div>
 
-          <TurnQueuePanel
-            upNext={snapshot?.upNext ?? []}
-            profiles={profiles}
-            currentUserId={profile.id}
-            isAdmin
-            onChanged={() => void loadState(true)}
-          />
+          <div className="neu-r-sm shrink-0 rounded-[20px] px-4 py-2">
+            <button
+              type="button"
+              onClick={() => setLogOpen((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-2 text-left"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-[0.14em] text-[#5F5C57]">
+                  Event Log ({logs.length})
+                </span>
+                {logs.length > 0 && !logOpen && (
+                  <span className="truncate font-mono text-[10px] text-[#8D8A85]">
+                    {logs[0].message}
+                  </span>
+                )}
+              </div>
+              {logOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#5F5C57]" />
+              ) : (
+                <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#5F5C57]" />
+              )}
+            </button>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-            <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Host Event Log
-            </h2>
-            {logs.length === 0 ? (
-              <p className="text-xs text-zinc-500">No events yet.</p>
-            ) : (
-              <ul className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
-                {logs.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className={`rounded-lg px-2 py-1 ${
-                      entry.tone === "error"
-                        ? "bg-red-500/10 text-red-300"
-                        : entry.tone === "success"
-                        ? "bg-emerald-500/10 text-emerald-300"
-                        : "bg-zinc-800/70 text-zinc-300"
-                    }`}
-                  >
-                    <span className="text-zinc-500">[{entry.time}]</span>{" "}
-                    {entry.message}
-                  </li>
-                ))}
-              </ul>
+            {logOpen && (
+              <div className="mt-2">
+                {logs.length === 0 ? (
+                  <p className="text-[11px] font-medium text-[#8D8A85]">
+                    No events yet.
+                  </p>
+                ) : (
+                  <ul className="neu-in-sm neu-scroll flex max-h-36 flex-col gap-1 overflow-y-auto rounded-2xl p-2 font-mono text-[10px]">
+                    {logs.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className={`rounded-lg px-2 py-0.5 ${
+                          entry.tone === "error"
+                            ? "text-[#C93A12]"
+                            : entry.tone === "success"
+                            ? "text-[#16A34A]"
+                            : "text-[#5F5C57]"
+                        }`}
+                      >
+                        <span className="text-[#8D8A85]">[{entry.time}]</span>{" "}
+                        {entry.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
         </aside>
       </div>
+
+      {searchOpen && (
+        <SongSearchModal
+          nowPlayingVideoId={nowPlaying?.videoId ?? null}
+          queuedVideoIds={(snapshot?.queue ?? []).map((t) => t.videoId)}
+          userQueuedCount={
+            (snapshot?.queue ?? []).filter((t) => t.userId === profile.id).length
+          }
+          onClose={() => setSearchOpen(false)}
+          onAdded={() => void loadState(true)}
+        />
+      )}
+
+      {leaderboardOpen && (
+        <LeaderboardModal
+          profiles={profiles}
+          dailyStats={snapshot?.dailyStats}
+          currentUserId={profile.id}
+          onClose={() => setLeaderboardOpen(false)}
+        />
+      )}
     </main>
   );
 }

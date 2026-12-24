@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import {
+  bumpDailyStat,
   isHostOnline,
   mutateState,
   pickNextTrackFromState,
@@ -91,14 +92,28 @@ export async function POST(req: NextRequest) {
       let nextNowPlaying = draft.nowPlaying;
       let nextQueue = draft.queue;
       let nextLastPlayedAt = draft.lastPlayedAt;
+      let nextPriorityTrackId = draft.priorityTrackId ?? null;
 
-      if (!draft.nowPlaying && isHostOnline(draft.hostSeenAt, now)) {
-        const picked = pickNextTrackFromState(draft, now);
+      if (
+        (!draft.nowPlaying || draft.nowPlaying.isFallback) &&
+        isHostOnline(draft.hostSeenAt, now)
+      ) {
+        const picked = pickNextTrackFromState(draft, now, {
+          preserveVolumeFrom: draft.nowPlaying,
+        });
         nextNowPlaying = picked.nowPlaying;
         nextQueue = picked.queue;
         nextLastPlayedAt = picked.lastPlayedAt;
+        nextPriorityTrackId = picked.priorityTrackId;
         autoStarted = nextNowPlaying !== null;
       }
+
+      const nextDailyStats = bumpDailyStat(
+        draft.dailyStats,
+        userId,
+        "queued",
+        now
+      );
 
       return {
         changed: true,
@@ -107,6 +122,8 @@ export async function POST(req: NextRequest) {
           nowPlaying: nextNowPlaying,
           queue: nextQueue,
           lastPlayedAt: nextLastPlayedAt,
+          priorityTrackId: nextPriorityTrackId,
+          dailyStats: nextDailyStats,
           userSeenAt: { ...draft.userSeenAt, [userId]: now },
         },
       };

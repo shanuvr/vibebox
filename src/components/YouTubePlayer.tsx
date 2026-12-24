@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type YTStatus =
   | "idle"
@@ -18,6 +18,7 @@ export interface YouTubePlayerProps {
   isMuted: boolean;
   volume: number;
   maxDurationSec?: number;
+  fill?: boolean;
   onStatusChange?: (status: YTStatus) => void;
   onPlaying?: (durationSec: number) => void;
   onEnded?: () => void;
@@ -137,6 +138,7 @@ export function YouTubePlayer({
   isMuted,
   volume,
   maxDurationSec = 420,
+  fill = false,
   onStatusChange,
   onPlaying,
   onEnded,
@@ -149,6 +151,7 @@ export function YouTubePlayer({
   const loadedVideoIdRef = useRef<string | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
   const capTriggeredForRef = useRef<string | null>(null);
+  const [playerError, setPlayerError] = useState<string | null>(null);
 
   const propsRef = useRef({
     videoId,
@@ -252,6 +255,19 @@ export function YouTubePlayer({
               propsRef.current.onStatusChange?.(status);
 
               if (status === "playing") {
+                setPlayerError(null);
+                try {
+                  event.target.setVolume(
+                    Math.max(0, Math.min(100, propsRef.current.volume))
+                  );
+                  if (propsRef.current.isMuted) {
+                    event.target.mute();
+                  } else {
+                    event.target.unMute();
+                  }
+                } catch {
+                  // ignore
+                }
                 const dur = Number(event.target.getDuration?.() ?? 0);
                 propsRef.current.onPlaying?.(Number.isFinite(dur) ? dur : 0);
               } else if (status === "ended") {
@@ -265,6 +281,7 @@ export function YouTubePlayer({
               const code = event.data;
               const message =
                 ERROR_MESSAGES[code] ?? `YouTube playback error (code ${code}).`;
+              setPlayerError(message);
               propsRef.current.onStatusChange?.("error");
               propsRef.current.onError?.(code, message);
             },
@@ -278,6 +295,7 @@ export function YouTubePlayer({
             err instanceof Error
               ? err.message
               : "Unable to load YouTube player.";
+          setPlayerError(message);
           propsRef.current.onStatusChange?.("error");
           propsRef.current.onError?.(-1, message);
         }
@@ -419,10 +437,24 @@ export function YouTubePlayer({
   }, []);
 
   return (
-    <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-black ring-1 ring-zinc-800">
+    <div
+      className={`relative overflow-hidden rounded-[20px] bg-black ${
+        fill ? "h-full w-full" : "aspect-video w-full"
+      }`}
+    >
       <div ref={containerRef} className="h-full w-full" />
-      {!videoId && (
-        <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/90 text-sm text-zinc-400">
+      {playerError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#EBEAE8] px-6 text-center">
+          <p className="text-sm font-bold text-[#C93A12]">
+            Playback Error
+          </p>
+          <p className="max-w-md text-xs font-medium text-[#5F5C57]">
+            {playerError}
+          </p>
+        </div>
+      )}
+      {!videoId && !playerError && (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#EBEAE8] text-sm font-medium text-[#5F5C57]">
           No track selected
         </div>
       )}

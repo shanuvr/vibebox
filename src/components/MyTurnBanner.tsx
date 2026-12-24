@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Disc3, Flame, Moon, Music2 } from "lucide-react";
+import { Clock, Flame, Moon, Music2 } from "lucide-react";
 import type { MyTurnState } from "@/lib/types";
 
 interface MyTurnBannerProps {
@@ -16,25 +16,36 @@ function formatEta(etaSec: number): string {
 export function MyTurnBanner({ myTurn }: MyTurnBannerProps) {
   if (myTurn.kind === "playing") {
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-emerald-200">
-        <Disc3 className="h-5 w-5 shrink-0 animate-spin text-emerald-400" />
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-emerald-100">
-            Your song is playing right now!
-          </p>
-          <p className="truncate text-xs text-emerald-300/80">{myTurn.title}</p>
+      <div className="neu-playing-mine flex items-center gap-3.5 rounded-[28px] px-5 py-3.5">
+        <div className="neu-in-sm flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#E8481C] ring-2 ring-[#E8481C]/40">
+          <span className="eq-bars" aria-hidden="true">
+            <span className="eq-bar" />
+            <span className="eq-bar" />
+            <span className="eq-bar" />
+          </span>
         </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-extrabold tracking-[-0.02em] text-[#E8481C]">
+            Your song is live on the soundbar!
+          </p>
+          <p className="truncate text-xs font-medium text-[#5F5C57]">{myTurn.title}</p>
+        </div>
+        <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-[#16A34A]" />
       </div>
     );
   }
 
   if (myTurn.kind === "up_next") {
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-amber-100">
-        <Flame className="h-5 w-5 shrink-0 text-amber-400" />
+      <div className="neu-r-md flex items-center gap-3.5 rounded-[28px] px-5 py-3.5">
+        <div className="neu-in-sm flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-2 ring-[#E8481C]/40">
+          <Flame className="h-5 w-5 text-[#E8481C]" />
+        </div>
         <div>
-          <p className="text-sm font-semibold">You&apos;re UP NEXT!</p>
-          <p className="text-xs text-amber-200/80">
+          <p className="text-sm font-extrabold tracking-[-0.02em] text-[#1A1A1A]">
+            You&apos;re UP NEXT!
+          </p>
+          <p className="text-xs font-medium text-[#5F5C57]">
             Turn #1 · {formatEta(myTurn.etaSec)} away
             {myTurn.queuedCount > 1 ? ` · ${myTurn.queuedCount} queued` : ""}
           </p>
@@ -45,13 +56,15 @@ export function MyTurnBanner({ myTurn }: MyTurnBannerProps) {
 
   if (myTurn.kind === "waiting") {
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sky-100">
-        <Clock className="h-5 w-5 shrink-0 text-sky-400" />
+      <div className="neu-r-md flex items-center gap-3.5 rounded-[28px] px-5 py-3.5">
+        <div className="neu-in-sm flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
+          <Clock className="h-5 w-5 text-[#5F5C57]" />
+        </div>
         <div>
-          <p className="text-sm font-semibold">
+          <p className="text-sm font-extrabold tracking-[-0.02em] text-[#1A1A1A]">
             Your turn is #{myTurn.position} · {formatEta(myTurn.etaSec)} away
           </p>
-          <p className="text-xs text-sky-200/80">
+          <p className="text-xs font-medium text-[#5F5C57]">
             {myTurn.songsAhead} {myTurn.songsAhead === 1 ? "song" : "songs"} before you
             {myTurn.queuedCount > 1 ? ` · ${myTurn.queuedCount} queued` : ""}
           </p>
@@ -62,11 +75,13 @@ export function MyTurnBanner({ myTurn }: MyTurnBannerProps) {
 
   if (myTurn.kind === "away") {
     return (
-      <div className="flex items-center gap-3 rounded-2xl border border-zinc-700 bg-zinc-800/70 px-4 py-3 text-zinc-200">
-        <Moon className="h-5 w-5 shrink-0 text-zinc-400" />
+      <div className="neu-in-sm flex items-center gap-3.5 rounded-[28px] px-5 py-3.5">
+        <div className="neu-r-sm flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
+          <Moon className="h-5 w-5 text-[#5F5C57]" />
+        </div>
         <div>
-          <p className="text-sm font-semibold">You&apos;re set to Away</p>
-          <p className="text-xs text-zinc-400">
+          <p className="text-sm font-bold text-[#1A1A1A]">You&apos;re set to Away</p>
+          <p className="text-xs text-[#5F5C57]">
             {myTurn.queuedCount > 0
               ? `Your ${myTurn.queuedCount} queued ${myTurn.queuedCount === 1 ? "song stays" : "songs stay"} saved — turn paused.`
               : "Turns paused while you're away."}
@@ -77,12 +92,15 @@ export function MyTurnBanner({ myTurn }: MyTurnBannerProps) {
   }
 
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-zinc-300">
-      <Music2 className="h-5 w-5 shrink-0 text-zinc-400" />
+    <div className="neu-r-md flex items-center gap-3.5 rounded-[28px] px-5 py-3.5">
+      <div className="neu-in-sm flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
+        <Music2 className="h-5 w-5 text-[#8D8A85]" />
+      </div>
       <div>
-        <p className="text-sm font-medium">No song queued</p>
-        <p className="text-xs text-zinc-500">
-          Paste a YouTube link below to jump straight into the queue!
+        <p className="text-sm font-bold text-[#1A1A1A]">No song queued</p>
+        <p className="text-xs text-[#5F5C57]">
+          Tap <strong className="text-[#1A1A1A]">+ Add Song</strong> in Up Next
+          (or press <kbd className="font-bold text-[#1A1A1A]">/</kbd>) to queue a track.
         </p>
       </div>
     </div>

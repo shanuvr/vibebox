@@ -5,12 +5,14 @@ import {
   evaluateSkipVoteToggle,
 } from "@/lib/scheduler";
 import {
+  bumpDailyStat,
   createToast,
   isHostOnline,
   mutateState,
   pickNextTrackFromState,
   toApiSnapshot,
 } from "@/lib/stateService";
+import { VOTE_REMOVE_THRESHOLD } from "@/lib/constants";
 import { getDisplayName } from "@/lib/team";
 import type { ActionPayload } from "@/lib/types";
 
@@ -19,7 +21,12 @@ const ADMIN_ONLY_ACTIONS = new Set([
   "ended",
   "failed",
   "force_skip",
+  "start_queue",
+  "pin_next",
+  "clear_queue",
+  "toggle_fallback",
   "toggle_pause",
+  "seek",
   "toggle_mute",
   "set_volume",
 ]);
@@ -74,6 +81,9 @@ export async function POST(req: NextRequest) {
                 startedAt: current.startedAt ?? now,
                 durationSec,
               },
+              dailyStats: current.isFallback
+                ? draft.dailyStats
+                : bumpDailyStat(draft.dailyStats, current.userId, "played", now),
             },
           };
         }
@@ -90,6 +100,7 @@ export async function POST(req: NextRequest) {
                 nowPlaying: null,
                 queue: draft.queue,
                 lastPlayedAt: draft.lastPlayedAt,
+                priorityTrackId: draft.priorityTrackId ?? null,
               };
 
           return {
@@ -99,10 +110,140 @@ export async function POST(req: NextRequest) {
               nowPlaying: picked.nowPlaying,
               queue: picked.queue,
               lastPlayedAt: picked.lastPlayedAt,
+              priorityTrackId: picked.priorityTrackId,
+              dailyStats:
+                body.type === "force_skip" && !current.isFallback
+                  ? bumpDailyStat(
+                      draft.dailyStats,
+                      current.userId,
+                      "skipped",
+                      now
+                    )
+                  : draft.dailyStats,
               lastToast:
                 body.type === "force_skip"
                   ? createToast(`Skipped "${current.title}".`, "info", now)
                   : draft.lastToast,
+            },
+          };
+        }
+
+        case "start_queue": {
+          if (current) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const picked = pickNextTrackFromState(draft, now);
+          if (!picked.nowPlaying) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              nowPlaying: picked.nowPlaying,
+              queue: picked.queue,
+              lastPlayedAt: picked.lastPlayedAt,
+              priorityTrackId: picked.priorityTrackId,
+              hostSeenAt: now,
+            },
+          };
+        }
+
+        case "pin_next": {
+          const track = draft.queue.find((t) => t.trackId === body.trackId);
+          if (!track) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const isUnpinning = draft.priorityTrackId === body.trackId;
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              priorityTrackId: isUnpinning ? null : body.trackId,
+              lastToast: createToast(
+                isUnpinning
+                  ? `Unpinned "${track.title}".`
+                  : `വാഴ pinned "${track.title}" to play next!`,
+                "info",
+                now
+              ),
+            },
+          };
+        }
+
+        case "clear_queue": {
+          if (draft.queue.length === 0) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const count = draft.queue.length;
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              queue: [],
+              priorityTrackId: null,
+              lastToast: createToast(
+                `വാഴ cleared ${count} queued ${count === 1 ? "song" : "songs"}.`,
+                "warning",
+                now
+              ),
+            },
+          };
+        }
+
+        case "toggle_fallback": {
+          const nextEnabled = !draft.fallbackEnabled;
+          const nextDraft = { ...draft, fallbackEnabled: nextEnabled };
+
+          if (
+            nextEnabled &&
+            !draft.nowPlaying &&
+            draft.queue.length === 0 &&
+            isHostOnline(draft.hostSeenAt, now)
+          ) {
+            const picked = pickNextTrackFromState(nextDraft, now);
+            return {
+              changed: true,
+              result: { ok: true, ignored: false },
+              next: {
+                fallbackEnabled: true,
+                nowPlaying: picked.nowPlaying,
+                queue: picked.queue,
+                lastPlayedAt: picked.lastPlayedAt,
+                priorityTrackId: picked.priorityTrackId,
+                lastToast: createToast(
+                  "Never Silent enabled — playing chill radio.",
+                  "success",
+                  now
+                ),
+              },
+            };
+          }
+
+          if (!nextEnabled && draft.nowPlaying?.isFallback) {
+            return {
+              changed: true,
+              result: { ok: true, ignored: false },
+              next: {
+                fallbackEnabled: false,
+                nowPlaying: null,
+                lastToast: createToast("Never Silent disabled.", "info", now),
+              },
+            };
+          }
+
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              fallbackEnabled: nextEnabled,
+              lastToast: createToast(
+                nextEnabled
+                  ? "Never Silent enabled — auto-plays chill radio when idle."
+                  : "Never Silent disabled.",
+                "info",
+                now
+              ),
             },
           };
         }
@@ -187,6 +328,32 @@ export async function POST(req: NextRequest) {
           };
         }
 
+        case "seek": {
+          if (!current || current.trackId !== body.trackId) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const rawPos = Number(body.positionSec);
+          if (!Number.isFinite(rawPos)) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const maxDur =
+            current.durationSec && current.durationSec > 0
+              ? current.durationSec
+              : null;
+          const pos = Math.max(0, maxDur !== null ? Math.min(maxDur, rawPos) : rawPos);
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              nowPlaying: {
+                ...current,
+                elapsedBeforePauseSec: pos,
+                startedAt: current.playerState === "playing" ? now : null,
+              },
+            },
+          };
+        }
+
         case "toggle_mute": {
           if (!current) {
             return { changed: false, result: { ok: true, ignored: true } };
@@ -217,6 +384,81 @@ export async function POST(req: NextRequest) {
                 volume: vol,
                 isMuted: vol > 0 ? false : current.isMuted,
               },
+            },
+          };
+        }
+
+        case "nudge_volume": {
+          if (!current || current.trackId !== body.trackId) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const userId = auth.session.userId;
+          if (draft.awayUsers.includes(userId)) {
+            return {
+              changed: false,
+              result: {
+                error: "Turn off Away mode before adjusting volume.",
+                status: 403,
+              },
+            };
+          }
+          const delta = body.delta;
+          if (delta !== 1 && delta !== -1) {
+            return {
+              changed: false,
+              result: { error: "Volume step must be +1 or -1.", status: 400 },
+            };
+          }
+
+          const nudges = { ...(current.volumeNudges ?? {}) };
+          const prev = nudges[userId] ?? 0;
+          const nextVal = prev + delta;
+
+          if (nextVal > 10 || nextVal < -10) {
+            return {
+              changed: false,
+              result: {
+                error: `You've reached your ${delta > 0 ? "+10%" : "-10%"} limit for this song.`,
+                status: 409,
+              },
+            };
+          }
+
+          const currentVol =
+            typeof current.volume === "number" ? current.volume : 75;
+          const nextVol = Math.max(10, Math.min(100, currentVol + delta));
+
+          if (nextVol === currentVol && !current.isMuted) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+
+          if (nextVal === 0) {
+            delete nudges[userId];
+          } else {
+            nudges[userId] = nextVal;
+          }
+
+          const nextMuted = delta > 0 ? false : current.isMuted;
+          const actorName = getDisplayName(userId);
+          const hitCap = Math.abs(nextVal) === 10;
+
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              nowPlaying: {
+                ...current,
+                volume: nextVol,
+                isMuted: nextMuted,
+                volumeNudges: nudges,
+              },
+              lastToast: hitCap
+                ? createToast(
+                    `${actorName} adjusted volume to ${nextVol}%.`,
+                    "info",
+                    now
+                  )
+                : draft.lastToast,
             },
           };
         }
@@ -277,6 +519,14 @@ export async function POST(req: NextRequest) {
                 queue: picked.queue,
                 lastPlayedAt: picked.lastPlayedAt,
                 userSeenAt: updatedSeenAt,
+                dailyStats: current.isFallback
+                  ? draft.dailyStats
+                  : bumpDailyStat(
+                      draft.dailyStats,
+                      current.userId,
+                      "skipped",
+                      now
+                    ),
                 lastToast: createToast(
                   `Skipped "${current.title}" by vote (${voteResult.nextVotes.length}/${voteResult.threshold}).`,
                   "info",
@@ -294,6 +544,73 @@ export async function POST(req: NextRequest) {
                 ...current,
                 skipVotes: voteResult.nextVotes,
               },
+              userSeenAt: updatedSeenAt,
+            },
+          };
+        }
+
+        case "vote_remove": {
+          const userId = auth.session.userId;
+          const idx = draft.queue.findIndex((t) => t.trackId === body.trackId);
+          if (idx === -1) {
+            return { changed: false, result: { ok: true, ignored: true } };
+          }
+          const track = draft.queue[idx];
+          if (track.userId === userId) {
+            return {
+              changed: false,
+              result: {
+                error: "Use the trash button to remove your own song.",
+                status: 403,
+              },
+            };
+          }
+          if (draft.awayUsers.includes(userId)) {
+            return {
+              changed: false,
+              result: {
+                error: "Turn off Away mode before voting.",
+                status: 403,
+              },
+            };
+          }
+
+          const currentVotes = Array.from(new Set(track.removeVotes ?? []));
+          const alreadyVoted = currentVotes.includes(userId);
+          const nextVotes = alreadyVoted
+            ? currentVotes.filter((id) => id !== userId)
+            : [...currentVotes, userId];
+
+          const updatedSeenAt = { ...draft.userSeenAt, [userId]: now };
+
+          if (nextVotes.length >= VOTE_REMOVE_THRESHOLD) {
+            const nextQueue = [
+              ...draft.queue.slice(0, idx),
+              ...draft.queue.slice(idx + 1),
+            ];
+            return {
+              changed: true,
+              result: { ok: true, ignored: false },
+              next: {
+                queue: nextQueue,
+                userSeenAt: updatedSeenAt,
+                lastToast: createToast(
+                  `Removed "${track.title}" from queue by vote (${nextVotes.length}/${VOTE_REMOVE_THRESHOLD}).`,
+                  "info",
+                  now
+                ),
+              },
+            };
+          }
+
+          const nextQueue = draft.queue.map((item, i) =>
+            i === idx ? { ...item, removeVotes: nextVotes } : item
+          );
+          return {
+            changed: true,
+            result: { ok: true, ignored: false },
+            next: {
+              queue: nextQueue,
               userSeenAt: updatedSeenAt,
             },
           };

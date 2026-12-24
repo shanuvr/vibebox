@@ -4,7 +4,8 @@ import {
   MAX_TRACK_DURATION_SEC,
   PIN_LOCKOUT_MS,
   PIN_MAX_ATTEMPTS,
-} from "@/lib/team";
+  VOTE_SKIP_THRESHOLD,
+} from "@/lib/constants";
 import type {
   MyTurnState,
   NowPlayingTrack,
@@ -22,9 +23,19 @@ import type {
 export function pickNextTrackIndex(
   queue: QueuedTrack[],
   lastPlayedAt: Record<string, number>,
-  awayUsers: string[]
+  awayUsers: string[],
+  priorityTrackId?: string | null
 ): number {
   const awaySet = new Set(awayUsers);
+
+  if (priorityTrackId) {
+    const pinnedIdx = queue.findIndex(
+      (t) => t.trackId === priorityTrackId && !awaySet.has(t.userId)
+    );
+    if (pinnedIdx !== -1) {
+      return pinnedIdx;
+    }
+  }
 
   let bestIndex = -1;
   let bestLastPlayed = Infinity;
@@ -86,13 +97,15 @@ export function computeUpNextSchedule(
   lastPlayedAt: Record<string, number>,
   awayUsers: string[],
   nowPlaying: NowPlayingTrack | null,
-  nowMs: number
+  nowMs: number,
+  priorityTrackId?: string | null
 ): ScheduledTrack[] {
   const awaySet = new Set(awayUsers);
   const activePool = queue.filter((t) => !awaySet.has(t.userId));
   const awayPool = queue.filter((t) => awaySet.has(t.userId));
 
   const simLastPlayed: Record<string, number> = { ...lastPlayedAt };
+  const simCountByUser: Record<string, number> = {};
   let simClock = Math.max(
     nowMs,
     ...Object.values(simLastPlayed).map((v) => (Number.isFinite(v) ? v : 0))
@@ -101,18 +114,32 @@ export function computeUpNextSchedule(
   let cumulativeEtaSec = estimateNowPlayingRemainingSec(nowPlaying, nowMs);
   const scheduled: ScheduledTrack[] = [];
   const pool = [...activePool];
+  let pendingPriority = priorityTrackId ?? null;
 
   let position = 1;
   while (pool.length > 0) {
-    const idx = pickNextTrackIndex(pool, simLastPlayed, []);
+    const idx = pickNextTrackIndex(pool, simLastPlayed, [], pendingPriority);
     if (idx === -1) break;
 
     const track = pool.splice(idx, 1)[0];
+    const isPinnedNext = Boolean(
+      pendingPriority && track.trackId === pendingPriority
+    );
+    if (isPinnedNext) {
+      pendingPriority = null;
+    }
+
+    const userSongIndex = (simCountByUser[track.userId] ?? 0) + 1;
+    simCountByUser[track.userId] = userSongIndex;
+
     scheduled.push({
       ...track,
       position,
       etaSec: Math.round(cumulativeEtaSec),
       isAway: false,
+      round: userSongIndex,
+      userSongIndex,
+      isPinnedNext,
     });
 
     // Ensure next simulated pick moves this user strictly after everyone else
@@ -123,11 +150,15 @@ export function computeUpNextSchedule(
   }
 
   for (const track of awayPool) {
+    const userSongIndex = (simCountByUser[track.userId] ?? 0) + 1;
+    simCountByUser[track.userId] = userSongIndex;
     scheduled.push({
       ...track,
       position: null,
       etaSec: null,
       isAway: true,
+      round: null,
+      userSongIndex,
     });
   }
 
@@ -197,17 +228,15 @@ export function computeEligibleVoters(
 }
 
 /**
- * Returns number of votes required to skip.
- * Returns 0 when no eligible voters exist (only owner Pull or Admin Force Skip).
+ * Fixed 3-vote threshold to skip the currently playing song.
  */
 export function computeSkipThreshold(eligibleCount: number): number {
-  if (eligibleCount <= 0) return 0;
-  return Math.min(eligibleCount, Math.max(2, Math.ceil(eligibleCount / 2)));
+  void eligibleCount;
+  return VOTE_SKIP_THRESHOLD;
 }
 
 /**
- * Pure idempotent skip-vote toggle evaluated strictly against eligible voters
- * (30-min active window, excluding song owner and away users).
+ * Pure idempotent skip-vote toggle evaluated against the fixed 3-vote threshold.
  */
 export function evaluateSkipVoteToggle(params: {
   currentVotes: string[];
@@ -219,16 +248,15 @@ export function evaluateSkipVoteToggle(params: {
   shouldSkip: boolean;
   added: boolean;
 } {
-  const eligibleSet = new Set(params.eligibleVoters);
-  const validCurrent = params.currentVotes.filter((id) => eligibleSet.has(id));
+  const validCurrent = Array.from(new Set(params.currentVotes));
   const alreadyVoted = validCurrent.includes(params.voterId);
 
   const nextVotes = alreadyVoted
     ? validCurrent.filter((id) => id !== params.voterId)
     : [...validCurrent, params.voterId];
 
-  const threshold = computeSkipThreshold(params.eligibleVoters.length);
-  const shouldSkip = threshold > 0 && nextVotes.length >= threshold;
+  const threshold = VOTE_SKIP_THRESHOLD;
+  const shouldSkip = nextVotes.length >= threshold;
 
   return {
     nextVotes,

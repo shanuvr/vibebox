@@ -10,6 +10,7 @@ const QueuedTrackSchema = new Schema(
     thumbnail: { type: String, required: true },
     userId: { type: String, required: true },
     createdAt: { type: Number, required: true },
+    removeVotes: { type: [String], default: [] },
   },
   { _id: false }
 );
@@ -34,7 +35,9 @@ const NowPlayingSchema = new Schema(
     isMuted: { type: Boolean, default: false },
     volume: { type: Number, default: 75 },
     skipVotes: { type: [String], default: [] },
+    volumeNudges: { type: Schema.Types.Mixed, default: {} },
     previousLastPlayedAt: { type: Number, default: 0 },
+    isFallback: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -61,6 +64,9 @@ const OfficeStateSchema = new Schema<OfficeStateDoc>(
     userSeenAt: { type: Schema.Types.Mixed, default: {} },
     pinAttempts: { type: Schema.Types.Mixed, default: {} },
     lastToast: { type: ToastSchema, default: null },
+    priorityTrackId: { type: String, default: null },
+    fallbackEnabled: { type: Boolean, default: false },
+    dailyStats: { type: Schema.Types.Mixed, default: { date: "", byUser: {} } },
     updatedAt: { type: Date, default: Date.now },
   },
   {
@@ -69,6 +75,31 @@ const OfficeStateSchema = new Schema<OfficeStateDoc>(
     minimize: false,
   }
 );
+
+const existingModel = mongoose.models.OfficeState as
+  | Model<OfficeStateDoc>
+  | undefined;
+
+// If HMR reloaded db.ts after a schema update, drop the stale cached model
+// so Mongoose never silently strips new fields.
+if (existingModel) {
+  const queuePath = existingModel.schema.path("queue") as
+    | { schema?: { path?: (name: string) => unknown } }
+    | undefined;
+  const nowPlayingPath = existingModel.schema.path("nowPlaying") as
+    | { schema?: { path?: (name: string) => unknown } }
+    | undefined;
+  const isStale =
+    !queuePath?.schema?.path?.("removeVotes") ||
+    !nowPlayingPath?.schema?.path?.("isFallback") ||
+    !nowPlayingPath?.schema?.path?.("volumeNudges") ||
+    !existingModel.schema.path("priorityTrackId") ||
+    !existingModel.schema.path("fallbackEnabled") ||
+    !existingModel.schema.path("dailyStats");
+  if (isStale) {
+    mongoose.deleteModel("OfficeState");
+  }
+}
 
 export const OfficeStateModel: Model<OfficeStateDoc> =
   (mongoose.models.OfficeState as Model<OfficeStateDoc> | undefined) ??
