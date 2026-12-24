@@ -18,14 +18,13 @@ export {
  * Never import this file inside "use client" components — use /api/team instead.
  */
 export const TEAM_PROFILES: TeamProfile[] = [
-  { id: "u1", name: "Shanu", avatar: "🎧", color: "#10b981", pin: "1111", isAdmin: true },
-  { id: "u2", name: "Alex", avatar: "🔥", color: "#f59e0b", pin: "2222" },
-  { id: "u3", name: "Maya", avatar: "🌙", color: "#8b5cf6", pin: "3333" },
-  { id: "u4", name: "Rahul", avatar: "⚡", color: "#3b82f6", pin: "4444" },
-  { id: "u5", name: "Priya", avatar: "🌸", color: "#ec4899", pin: "5555" },
-  { id: "u6", name: "Arun", avatar: "🎸", color: "#06b6d4", pin: "6666" },
-  { id: "u7", name: "Neha", avatar: "☀️", color: "#eab308", pin: "7777" },
-  { id: "u8", name: "Vikram", avatar: "🚀", color: "#f97316", pin: "8888" },
+  { id: "u1", name: "Admin", avatar: "🎧", color: "#10b981", pin: "1111", isAdmin: true },
+  { id: "u2", name: "Akhil", avatar: "🔥", color: "#f59e0b", pin: "2222" },
+  { id: "u3", name: "Azeem", avatar: "🌙", color: "#8b5cf6", pin: "3333" },
+  { id: "u4", name: "Abhinav", avatar: "⚡", color: "#3b82f6", pin: "4444" },
+  { id: "u5", name: "Gokul", avatar: "🎸", color: "#06b6d4", pin: "5555" },
+  { id: "u6", name: "Shanu", avatar: "🚀", color: "#ec4899", pin: "6666" },
+  { id: "u7", name: "Nakhilesh", avatar: "☀️", color: "#eab308", pin: "7777" },
 ];
 
 export function getPublicProfiles(): PublicProfile[] {
