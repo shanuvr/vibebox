@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.never-dark, .never-dark *));
 
 :root {
   --background: #EBEAE8;
@@ -16,7 +17,7 @@
   --r-sm: 4px 4px 9px rgba(160, 156, 150, 0.5), -4px -4px 9px rgba(255, 255, 255, 0.95);
   --in-md: inset 6px 6px 12px rgba(160, 156, 150, 0.5), inset -6px -6px 12px rgba(255, 255, 255, 0.95);
   --in-sm: inset 3px 3px 6px rgba(160, 156, 150, 0.5), inset -3px -3px 6px rgba(255, 255, 255, 0.95);
-  color-scheme: light;
+  color-scheme: only light;
 }
 
 @theme inline {
@@ -26,9 +27,14 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+html,
 body {
-  background: var(--neu-bg);
+  background-color: var(--neu-bg);
   color: var(--neu-ink);
+  color-scheme: only light;
+}
+
+body {
   font-family: var(--font-sans);
 }
 

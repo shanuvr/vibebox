@@ -278,6 +278,37 @@ export default function HomePage() {
     }
   };
 
+  const handleToggleMute = async () => {
+    const active = snapshot?.nowPlaying;
+    if (!active || !profile) return;
+    setError(null);
+
+    setSnapshot((prev) => {
+      if (!prev?.nowPlaying || prev.nowPlaying.trackId !== active.trackId) {
+        return prev;
+      }
+      const nextMuted = !prev.nowPlaying.isMuted;
+      return {
+        ...prev,
+        nowPlaying: {
+          ...prev.nowPlaying,
+          isMuted: nextMuted,
+          mutedBy: nextMuted ? profile.id : null,
+        },
+      };
+    });
+
+    try {
+      await sendAction({ type: "toggle_mute" });
+      await loadState(true);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not toggle mute."
+      );
+      void loadState(true);
+    }
+  };
+
   if (!hydrated) {
     return (
       <main className="flex min-h-screen items-center justify-center text-sm font-medium text-[#5F5C57]">
@@ -333,7 +364,11 @@ export default function HomePage() {
               activeUserIds={snapshot?.activeUserIds ?? []}
               awayUsers={snapshot?.awayUsers ?? []}
               queue={snapshot?.queue ?? []}
-              nowPlayingUserId={snapshot?.nowPlaying?.userId ?? null}
+              nowPlayingUserId={
+                hostOnline && snapshot?.nowPlaying?.playerState === "playing"
+                  ? snapshot.nowPlaying.userId
+                  : null
+              }
             />
           </div>
         )}
@@ -405,6 +440,7 @@ export default function HomePage() {
             onPullMySong={() => void handlePullMySong()}
             onToggleAway={() => void handleToggleAway()}
             onNudgeVolume={(delta) => void handleNudgeVolume(delta)}
+            onToggleMute={() => void handleToggleMute()}
           />
         </section>
 

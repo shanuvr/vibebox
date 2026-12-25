@@ -33,6 +33,7 @@ const NowPlayingSchema = new Schema(
     elapsedBeforePauseSec: { type: Number, default: 0 },
     durationSec: { type: Number, default: null },
     isMuted: { type: Boolean, default: false },
+    mutedBy: { type: String, default: null },
     volume: { type: Number, default: 75 },
     skipVotes: { type: [String], default: [] },
     volumeNudges: { type: Schema.Types.Mixed, default: {} },
@@ -93,6 +94,7 @@ if (existingModel) {
     !queuePath?.schema?.path?.("removeVotes") ||
     !nowPlayingPath?.schema?.path?.("isFallback") ||
     !nowPlayingPath?.schema?.path?.("volumeNudges") ||
+    !nowPlayingPath?.schema?.path?.("mutedBy") ||
     !existingModel.schema.path("priorityTrackId") ||
     !existingModel.schema.path("fallbackEnabled") ||
     !existingModel.schema.path("dailyStats");

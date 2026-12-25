@@ -27,7 +27,6 @@ const ADMIN_ONLY_ACTIONS = new Set([
   "toggle_fallback",
   "toggle_pause",
   "seek",
-  "toggle_mute",
   "set_volume",
 ]);
 
@@ -252,6 +251,39 @@ export async function POST(req: NextRequest) {
           if (!current || current.trackId !== body.trackId) {
             return { changed: false, result: { ok: true, ignored: true } };
           }
+          // Prevent infinite stop/restart loops if a fallback radio track fails
+          if (current.isFallback) {
+            const hasQueued = draft.queue.length > 0;
+            const shouldPickNext = isHostOnline(draft.hostSeenAt, now) && hasQueued;
+            const picked = shouldPickNext
+              ? pickNextTrackFromState(draft, now, {
+                  preserveVolumeFrom: current,
+                })
+              : {
+                  nowPlaying: null,
+                  queue: draft.queue,
+                  lastPlayedAt: draft.lastPlayedAt,
+                  priorityTrackId: draft.priorityTrackId ?? null,
+                };
+            return {
+              changed: true,
+              result: { ok: true, ignored: false },
+              next: {
+                nowPlaying: picked.nowPlaying,
+                queue: picked.queue,
+                lastPlayedAt: picked.lastPlayedAt,
+                priorityTrackId: picked.priorityTrackId,
+                fallbackEnabled: hasQueued ? draft.fallbackEnabled : false,
+                lastToast: createToast(
+                  hasQueued
+                    ? "Fallback track failed — switching to queued song."
+                    : "Never Silent paused — YouTube blocked the fallback stream.",
+                  "warning",
+                  now
+                ),
+              },
+            };
+          }
           // Refund turn: restore previousLastPlayedAt for the failed track's owner
           const refundedLastPlayedAt: Record<string, number> = {
             ...draft.lastPlayedAt,
@@ -358,11 +390,32 @@ export async function POST(req: NextRequest) {
           if (!current) {
             return { changed: false, result: { ok: true, ignored: true } };
           }
+          const userId = auth.session.userId;
+          if (!auth.session.isAdmin && draft.awayUsers.includes(userId)) {
+            return {
+              changed: false,
+              result: {
+                error: "Turn off Away mode before muting.",
+                status: 403,
+              },
+            };
+          }
+          const nextMuted = !current.isMuted;
+          const actorName = getDisplayName(userId);
           return {
             changed: true,
             result: { ok: true, ignored: false },
             next: {
-              nowPlaying: { ...current, isMuted: !current.isMuted },
+              nowPlaying: {
+                ...current,
+                isMuted: nextMuted,
+                mutedBy: nextMuted ? userId : null,
+              },
+              lastToast: createToast(
+                `${actorName} ${nextMuted ? "muted" : "unmuted"} the soundbar.`,
+                "info",
+                now
+              ),
             },
           };
         }
@@ -383,6 +436,7 @@ export async function POST(req: NextRequest) {
                 ...current,
                 volume: vol,
                 isMuted: vol > 0 ? false : current.isMuted,
+                mutedBy: vol > 0 ? null : current.mutedBy ?? null,
               },
             },
           };
@@ -439,6 +493,7 @@ export async function POST(req: NextRequest) {
           }
 
           const nextMuted = delta > 0 ? false : current.isMuted;
+          const nextMutedBy = nextMuted ? current.mutedBy ?? null : null;
           const actorName = getDisplayName(userId);
           const hitCap = Math.abs(nextVal) === 10;
 
@@ -450,6 +505,7 @@ export async function POST(req: NextRequest) {
                 ...current,
                 volume: nextVol,
                 isMuted: nextMuted,
+                mutedBy: nextMutedBy,
                 volumeNudges: nudges,
               },
               lastToast: hitCap

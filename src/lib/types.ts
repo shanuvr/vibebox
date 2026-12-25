@@ -40,6 +40,7 @@ export interface NowPlayingTrack extends QueuedTrack {
   elapsedBeforePauseSec: number;
   durationSec: number | null;
   isMuted: boolean;
+  mutedBy?: string | null;
   volume: number;
   skipVotes: string[];
   volumeNudges?: Record<string, number>;

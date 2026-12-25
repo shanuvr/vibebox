@@ -29,6 +29,7 @@ interface NowPlayingCardProps {
   onPullMySong?: () => void;
   onToggleAway?: () => void;
   onNudgeVolume?: (delta: 1 | -1) => void;
+  onToggleMute?: () => void;
 }
 
 function formatTime(seconds: number): string {
@@ -71,6 +72,7 @@ export function NowPlayingCard({
   onPullMySong,
   onToggleAway,
   onNudgeVolume,
+  onToggleMute,
 }: NowPlayingCardProps) {
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
@@ -153,6 +155,16 @@ export function NowPlayingCard({
   const isPlayingLive =
     !isLoading && track.playerState === "playing" && hostOnline;
   const currentVol = typeof track.volume === "number" ? track.volume : 75;
+  const mutedByProfile = track.mutedBy
+    ? profiles.find((p) => p.id === track.mutedBy)
+    : undefined;
+  const mutedByLabel = track.isMuted
+    ? track.mutedBy === currentUserId
+      ? "Muted by You"
+      : mutedByProfile
+      ? `Muted by ${mutedByProfile.name}`
+      : "Muted"
+    : null;
   const myNudge = track.volumeNudges?.[currentUserId] ?? 0;
   const canNudgeDown = !isAway && !isLoading && myNudge > -10 && currentVol > 10;
   const canNudgeUp = !isAway && !isLoading && myNudge < 10 && currentVol < 100;
@@ -349,51 +361,87 @@ export function NowPlayingCard({
             )}
           </button>
 
-          {onNudgeVolume && (
-            <div className="neu-in-sm inline-flex items-center gap-0.5 rounded-full p-0.5">
-              <button
-                type="button"
-                disabled={!canNudgeDown}
-                onClick={() => onNudgeVolume(-1)}
-                aria-label="Decrease volume by 1%"
-                title={
-                  myNudge <= -10
-                    ? "Reached −10% limit on this song"
-                    : currentVol <= 10
-                    ? "Already at minimum (10%)"
-                    : `−1% (${leftDown} left)`
-                }
-                className="neu-btn flex h-7 w-7 items-center justify-center rounded-full text-sm font-extrabold leading-none text-[#5F5C57] disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                −
-              </button>
-              <span
-                className="inline-flex min-w-[46px] items-center justify-center gap-1 px-1 text-[10px] font-extrabold tabular-nums text-[#1A1A1A]"
-                title={
-                  myNudge !== 0
-                    ? `Your adjustment on this song: ${myNudge > 0 ? `+${myNudge}` : myNudge}%`
-                    : "Volume (±10% per song)"
-                }
-              >
-                <Volume2 className="h-3 w-3 text-[#8D8A85]" />
-                {currentVol}%
-              </span>
-              <button
-                type="button"
-                disabled={!canNudgeUp}
-                onClick={() => onNudgeVolume(1)}
-                aria-label="Increase volume by 1%"
-                title={
-                  myNudge >= 10
-                    ? "Reached +10% limit on this song"
-                    : currentVol >= 100
-                    ? "Already at max (100%)"
-                    : `+1% (${leftUp} left)`
-                }
-                className="neu-btn flex h-7 w-7 items-center justify-center rounded-full text-sm font-extrabold leading-none text-[#5F5C57] disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                +
-              </button>
+          {(onNudgeVolume || onToggleMute) && (
+            <div className="flex flex-col items-center gap-1">
+              <div className="neu-in-sm inline-flex items-center gap-0.5 rounded-full p-0.5">
+                {onToggleMute && (
+                  <button
+                    type="button"
+                    disabled={isAway || isLoading}
+                    onClick={onToggleMute}
+                    aria-label={track.isMuted ? "Unmute soundbar" : "Mute soundbar"}
+                    title={
+                      track.isMuted
+                        ? `${mutedByLabel ?? "Muted"} — Click to unmute`
+                        : "Mute soundbar"
+                    }
+                    className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      track.isMuted
+                        ? "neu-in-sm text-[#C93A12]"
+                        : "neu-btn text-[#5F5C57]"
+                    }`}
+                  >
+                    {track.isMuted ? (
+                      <VolumeX className="h-3.5 w-3.5" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+                {onNudgeVolume && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canNudgeDown}
+                      onClick={() => onNudgeVolume(-1)}
+                      aria-label="Decrease volume by 1%"
+                      title={
+                        myNudge <= -10
+                          ? "Reached −10% limit on this song"
+                          : currentVol <= 10
+                          ? "Already at minimum (10%)"
+                          : `−1% (${leftDown} left)`
+                      }
+                      className="neu-btn flex h-7 w-7 items-center justify-center rounded-full text-sm font-extrabold leading-none text-[#5F5C57] disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      −
+                    </button>
+                    <span
+                      className={`inline-flex min-w-[38px] items-center justify-center px-1 text-[10px] font-extrabold tabular-nums ${
+                        track.isMuted ? "text-[#C93A12]" : "text-[#1A1A1A]"
+                      }`}
+                      title={
+                        myNudge !== 0
+                          ? `Your adjustment on this song: ${myNudge > 0 ? `+${myNudge}` : myNudge}%`
+                          : "Volume (±10% per song)"
+                      }
+                    >
+                      {track.isMuted ? "0%" : `${currentVol}%`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canNudgeUp}
+                      onClick={() => onNudgeVolume(1)}
+                      aria-label="Increase volume by 1%"
+                      title={
+                        myNudge >= 10
+                          ? "Reached +10% limit on this song"
+                          : currentVol >= 100
+                          ? "Already at max (100%)"
+                          : `+1% (${leftUp} left)`
+                      }
+                      className="neu-btn flex h-7 w-7 items-center justify-center rounded-full text-sm font-extrabold leading-none text-[#5F5C57] disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      +
+                    </button>
+                  </>
+                )}
+              </div>
+              {mutedByLabel && (
+                <span className="text-[10px] font-bold text-[#C93A12]">
+                  {mutedByLabel}
+                </span>
+              )}
             </div>
           )}
 

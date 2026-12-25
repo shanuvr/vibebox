@@ -391,8 +391,8 @@ export default function HostPage() {
   // Live Browser Tab Title Sync
   useEffect(() => {
     const np = snapshot?.nowPlaying;
-    if (np) {
-      const prefix = np.playerState === "paused" ? "⏸" : "🎵";
+    if (np && sessionStarted) {
+      const prefix = np.playerState === "paused" || status !== "playing" ? "⏸" : "🎵";
       document.title = `${prefix} ${np.title} — പാട്ടുപെട്ടി Host`;
     } else {
       document.title = "പാട്ടുപെട്ടി Host — Office Soundbar";
@@ -400,7 +400,7 @@ export default function HostPage() {
     return () => {
       document.title = "പാട്ടുപെട്ടി — Office Soundbar";
     };
-  }, [snapshot?.nowPlaying]);
+  }, [snapshot?.nowPlaying, sessionStarted, status]);
 
   if (!hydrated) {
     return (
@@ -471,7 +471,11 @@ export default function HostPage() {
               activeUserIds={snapshot?.activeUserIds ?? []}
               awayUsers={snapshot?.awayUsers ?? []}
               queue={snapshot?.queue ?? []}
-              nowPlayingUserId={snapshot?.nowPlaying?.userId ?? null}
+              nowPlayingUserId={
+                sessionStarted && status === "playing"
+                  ? snapshot?.nowPlaying?.userId ?? null
+                  : null
+              }
             />
           </div>
         )}
@@ -568,10 +572,12 @@ export default function HostPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="truncate text-sm font-extrabold tracking-[-0.02em] text-[#1A1A1A]">
-                  {nowPlaying ? nowPlaying.title : "Queue idle — add a song"}
+                  {sessionStarted && nowPlaying
+                    ? nowPlaying.title
+                    : "Queue idle — add a song"}
                 </p>
                 <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] font-medium text-[#5F5C57]">
-                  {nowPlaying ? (
+                  {sessionStarted && nowPlaying ? (
                     <>
                       {owner && (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EBEAE8] py-0.5 pl-0.5 pr-2 text-[10px] font-bold text-[#1A1A1A] ring-1 ring-[#B8B5AF]/50">
@@ -582,29 +588,35 @@ export default function HostPage() {
                       <span className="truncate">{nowPlaying.author}</span>
                     </>
                   ) : (
-                    <span>Waiting for next track</span>
+                    <span>
+                      {nowPlaying
+                        ? "Session on standby — click Start to resume"
+                        : "Waiting for next track"}
+                    </span>
                   )}
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {nowPlaying && (snapshot?.skipThreshold ?? 0) > 0 && (
-                  <span className="neu-in-sm rounded-full px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-[#5F5C57]">
-                    Skip: {(nowPlaying.skipVotes ?? []).length}/
-                    {snapshot?.skipThreshold}
-                  </span>
-                )}
+                {sessionStarted &&
+                  nowPlaying &&
+                  (snapshot?.skipThreshold ?? 0) > 0 && (
+                    <span className="neu-in-sm rounded-full px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-[#5F5C57]">
+                      Skip: {(nowPlaying.skipVotes ?? []).length}/
+                      {snapshot?.skipThreshold}
+                    </span>
+                  )}
                 <span
                   className={`neu-r-sm inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] ${
-                    status === "playing"
+                    sessionStarted && status === "playing"
                       ? "text-[#16A34A]"
-                      : status === "error"
+                      : sessionStarted && status === "error"
                       ? "text-[#C93A12]"
-                      : status === "buffering"
+                      : sessionStarted && status === "buffering"
                       ? "text-[#E8481C]"
                       : "text-[#5F5C57]"
                   }`}
                 >
-                  {status === "playing" && nowPlaying ? (
+                  {sessionStarted && status === "playing" && nowPlaying ? (
                     <span className="eq-bars-xs" aria-hidden="true">
                       <span className="eq-bar" />
                       <span className="eq-bar" />
@@ -613,15 +625,15 @@ export default function HostPage() {
                   ) : (
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        status === "error"
+                        sessionStarted && status === "error"
                           ? "bg-[#C93A12]"
-                          : status === "buffering"
+                          : sessionStarted && status === "buffering"
                           ? "bg-[#E8481C]"
                           : "bg-[#B8B5AF]"
                       }`}
                     />
                   )}
-                  {nowPlaying ? status : "idle"}
+                  {sessionStarted && nowPlaying ? status : "idle"}
                 </span>
               </div>
             </div>
@@ -630,12 +642,12 @@ export default function HostPage() {
               <div className="neu-in-sm h-1.5 w-full overflow-hidden rounded-full">
                 <div
                   className="h-full rounded-full bg-[#E8481C] transition-[width] duration-300"
-                  style={{ width: `${progressPct}%` }}
+                  style={{ width: `${sessionStarted ? progressPct : 0}%` }}
                 />
               </div>
               <div className="flex justify-between text-[10px] font-semibold tabular-nums text-[#8D8A85]">
-                <span>{formatTime(currentTime)}</span>
-                <span>{formatTime(durationSec)}</span>
+                <span>{formatTime(sessionStarted ? currentTime : 0)}</span>
+                <span>{formatTime(sessionStarted ? durationSec : 0)}</span>
               </div>
             </div>
 
@@ -680,35 +692,47 @@ export default function HostPage() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={!sessionStarted || !nowPlaying}
-                  onClick={() => void handleToggleMute()}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${
-                    isMuted ? "neu-in-sm text-[#C93A12]" : "neu-btn text-[#1A1A1A]"
-                  }`}
-                  aria-label={isMuted ? "Unmute" : "Mute"}
-                >
-                  {isMuted ? (
-                    <VolumeX className="h-3.5 w-3.5" />
-                  ) : (
-                    <Volume2 className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={isMuted ? 0 : volume}
-                  onChange={(e) => void handleVolumeChange(Number(e.target.value))}
-                  disabled={!sessionStarted || !nowPlaying}
-                  className="neu-range w-24 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 sm:w-28"
-                  aria-label="Volume"
-                />
-                <span className="w-8 text-right text-[11px] font-extrabold tabular-nums text-[#1A1A1A]">
-                  {isMuted ? 0 : volume}%
-                </span>
+              <div className="flex flex-col items-end gap-0.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!sessionStarted || !nowPlaying}
+                    onClick={() => void handleToggleMute()}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${
+                      isMuted ? "neu-in-sm text-[#C93A12]" : "neu-btn text-[#1A1A1A]"
+                    }`}
+                    aria-label={isMuted ? "Unmute" : "Mute"}
+                  >
+                    {isMuted ? (
+                      <VolumeX className="h-3.5 w-3.5" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={isMuted ? 0 : volume}
+                    onChange={(e) => void handleVolumeChange(Number(e.target.value))}
+                    disabled={!sessionStarted || !nowPlaying}
+                    className="neu-range w-24 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 sm:w-28"
+                    aria-label="Volume"
+                  />
+                  <span className="w-8 text-right text-[11px] font-extrabold tabular-nums text-[#1A1A1A]">
+                    {isMuted ? 0 : volume}%
+                  </span>
+                </div>
+                {isMuted && nowPlaying?.mutedBy && (
+                  <span className="pr-1 text-[10px] font-bold text-[#C93A12]">
+                    {nowPlaying.mutedBy === profile.id
+                      ? "Muted by You"
+                      : `Muted by ${
+                          profiles.find((p) => p.id === nowPlaying.mutedBy)
+                            ?.name ?? "someone"
+                        }`}
+                  </span>
+                )}
               </div>
             </div>
           </div>

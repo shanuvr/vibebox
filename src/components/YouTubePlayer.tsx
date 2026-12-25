@@ -152,6 +152,7 @@ export function YouTubePlayer({
   const fadeTimerRef = useRef<number | null>(null);
   const capTriggeredForRef = useRef<string | null>(null);
   const [playerError, setPlayerError] = useState<string | null>(null);
+  const [errorVideoId, setErrorVideoId] = useState<string | null>(null);
 
   const propsRef = useRef({
     videoId,
@@ -282,6 +283,7 @@ export function YouTubePlayer({
               const message =
                 ERROR_MESSAGES[code] ?? `YouTube playback error (code ${code}).`;
               setPlayerError(message);
+              setErrorVideoId(propsRef.current.videoId);
               propsRef.current.onStatusChange?.("error");
               propsRef.current.onError?.(code, message);
             },
@@ -296,6 +298,7 @@ export function YouTubePlayer({
               ? err.message
               : "Unable to load YouTube player.";
           setPlayerError(message);
+          setErrorVideoId(propsRef.current.videoId);
           propsRef.current.onStatusChange?.("error");
           propsRef.current.onError?.(-1, message);
         }
@@ -436,6 +439,8 @@ export function YouTubePlayer({
     };
   }, []);
 
+  const visibleError = playerError && errorVideoId === videoId ? playerError : null;
+
   return (
     <div
       className={`relative overflow-hidden rounded-[20px] bg-black ${
@@ -443,17 +448,17 @@ export function YouTubePlayer({
       }`}
     >
       <div ref={containerRef} className="h-full w-full" />
-      {playerError && (
+      {visibleError && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#EBEAE8] px-6 text-center">
           <p className="text-sm font-bold text-[#C93A12]">
             Playback Error
           </p>
           <p className="max-w-md text-xs font-medium text-[#5F5C57]">
-            {playerError}
+            {visibleError}
           </p>
         </div>
       )}
-      {!videoId && !playerError && (
+      {!videoId && !visibleError && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#EBEAE8] text-sm font-medium text-[#5F5C57]">
           No track selected
         </div>
