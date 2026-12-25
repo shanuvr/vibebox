@@ -45,14 +45,14 @@ export function LeaderboardModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A1A1A]/30 p-4 backdrop-blur-[3px]"
+      className="neu-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-[#1A1A1A]/30 p-4 backdrop-blur-[3px]"
       role="dialog"
       aria-modal="true"
       aria-label="DJ Leaderboard"
       onClick={onClose}
     >
       <div
-        className="neu-r-lg flex max-h-[82dvh] w-full max-w-md flex-col gap-3 rounded-[24px] p-4 sm:gap-3.5 sm:rounded-[28px] sm:p-5"
+        className="neu-modal-in neu-r-lg flex max-h-[82dvh] w-full max-w-md flex-col gap-3 rounded-[24px] p-4 sm:gap-3.5 sm:rounded-[28px] sm:p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">

@@ -459,6 +459,7 @@ export default function HomePage() {
       {searchOpen && (
         <SongSearchModal
           nowPlayingVideoId={snapshot?.nowPlaying?.videoId ?? null}
+          nowPlayingLive={hostOnline}
           queuedVideoIds={(snapshot?.queue ?? []).map((t) => t.videoId)}
           userQueuedCount={
             (snapshot?.queue ?? []).filter((t) => t.userId === profile.id).length

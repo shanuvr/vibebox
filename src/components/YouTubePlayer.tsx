@@ -200,8 +200,9 @@ export function YouTubePlayer({
     }
   };
 
-  // Mount YouTube IFrame Player once
+  // Mount YouTube IFrame Player once (only once a real videoId is provided)
   useEffect(() => {
+    if (!videoId || playerRef.current) return;
     let cancelled = false;
 
     const mountPlayer = async () => {
@@ -214,8 +215,8 @@ export function YouTubePlayer({
         const mountEl = document.createElement("div");
         containerRef.current.appendChild(mountEl);
 
-        const initialVideoId = propsRef.current.videoId ?? undefined;
-        loadedVideoIdRef.current = initialVideoId ?? null;
+        const initialVideoId = videoId;
+        loadedVideoIdRef.current = initialVideoId;
 
         const player = new YT.Player(mountEl, {
           width: "100%",
@@ -318,7 +319,9 @@ export function YouTubePlayer({
       }
       playerRef.current = null;
     };
-  }, []);
+    // Mount once a videoId first arrives; subsequent changes use loadVideoById
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(videoId)]);
 
   // Load new videoId when prop changes
   useEffect(() => {
@@ -439,7 +442,8 @@ export function YouTubePlayer({
     };
   }, []);
 
-  const visibleError = playerError && errorVideoId === videoId ? playerError : null;
+  const visibleError =
+    videoId && playerError && errorVideoId === videoId ? playerError : null;
 
   return (
     <div

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Delete, Loader2, Lock } from "lucide-react";
 import { MemberAvatar } from "@/components/MemberAvatar";
 import {
@@ -213,7 +214,14 @@ export function ProfileLogin({
             >
               {selected.name}
             </p>
-            {!requireAdmin && (
+            {requireAdmin ? (
+              <Link
+                href="/"
+                className="text-xs font-semibold text-[#5F5C57] underline underline-offset-2 transition hover:text-[#E8481C]"
+              >
+                Switch profile
+              </Link>
+            ) : (
               <button
                 type="button"
                 onClick={() => {

@@ -386,6 +386,11 @@ export default function HostPage() {
     void loadState(true);
   };
 
+  const handleToggleAway = async () => {
+    await sendAction({ type: "toggle_away" });
+    void loadState(true);
+  };
+
   // Automatically kick off #1 from the waiting queue whenever Host is live & idle
   const waitingCount = snapshot?.queue?.length ?? 0;
   const fallbackOn = Boolean(snapshot?.fallbackEnabled);
@@ -444,6 +449,9 @@ export default function HostPage() {
     );
   }
 
+  const isHostAway = Boolean(
+    profile && (snapshot?.awayUsers ?? []).includes(profile.id)
+  );
   const isPaused = nowPlaying?.playerState === "paused";
   const isMuted = nowPlaying?.isMuted ?? false;
   const volume = nowPlaying?.volume ?? 75;
@@ -511,6 +519,17 @@ export default function HostPage() {
             />
             <span>{sessionStarted ? "Live" : "Standby"}</span>
           </div>
+
+          {isHostAway && (
+            <button
+              type="button"
+              onClick={() => void handleToggleAway()}
+              className="neu-btn-accent inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold"
+              title="Your songs are paused while Away — click to come back"
+            >
+              I&apos;m Back
+            </button>
+          )}
 
           <button
             type="button"
@@ -838,6 +857,7 @@ export default function HostPage() {
       {searchOpen && (
         <SongSearchModal
           nowPlayingVideoId={nowPlaying?.videoId ?? null}
+          nowPlayingLive={sessionStarted}
           queuedVideoIds={(snapshot?.queue ?? []).map((t) => t.videoId)}
           userQueuedCount={
             (snapshot?.queue ?? []).filter((t) => t.userId === profile.id).length

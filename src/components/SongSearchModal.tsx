@@ -22,6 +22,7 @@ const RECENT_SEARCHES_KEY = "vibebox_recent_searches";
 interface SongSearchModalProps {
   initialQuery?: string;
   nowPlayingVideoId: string | null;
+  nowPlayingLive?: boolean;
   queuedVideoIds: string[];
   userQueuedCount: number;
   onClose: () => void;
@@ -74,6 +75,7 @@ function saveRecentSearch(term: string): string[] {
 export function SongSearchModal({
   initialQuery = "",
   nowPlayingVideoId,
+  nowPlayingLive = true,
   queuedVideoIds,
   userQueuedCount,
   onClose,
@@ -255,14 +257,14 @@ export function SongSearchModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#1A1A1A]/30 p-2.5 backdrop-blur-[3px] sm:items-start sm:px-4 sm:pt-16 sm:pb-6"
+      className="neu-backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-[#1A1A1A]/30 p-2.5 backdrop-blur-[3px] sm:items-start sm:px-4 sm:pt-16 sm:pb-6"
       role="dialog"
       aria-modal="true"
       aria-label="Search and add a YouTube song"
       onClick={onClose}
     >
       <div
-        className="neu-r-lg flex max-h-[88dvh] w-full max-w-2xl flex-col gap-3 rounded-[28px] p-4 sm:max-h-[82dvh] sm:gap-3.5 sm:rounded-[32px] sm:p-5"
+        className="neu-modal-in neu-r-lg flex max-h-[88dvh] w-full max-w-2xl flex-col gap-3 rounded-[28px] p-4 sm:max-h-[82dvh] sm:gap-3.5 sm:rounded-[32px] sm:p-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -526,8 +528,17 @@ export function SongSearchModal({
                     </div>
 
                     {isPlaying ? (
-                      <span className="neu-in-sm shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold text-[#16A34A]">
-                        Playing
+                      <span
+                        title={
+                          nowPlayingLive
+                            ? "Currently playing on the soundbar"
+                            : "Loaded on the soundbar — click Start Soundbar Session to play"
+                        }
+                        className={`neu-in-sm shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold ${
+                          nowPlayingLive ? "text-[#16A34A]" : "text-[#5F5C57]"
+                        }`}
+                      >
+                        {nowPlayingLive ? "Playing" : "Loaded"}
                       </span>
                     ) : isQueued ? (
                       <span className="neu-in-sm inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-bold text-[#16A34A]">
