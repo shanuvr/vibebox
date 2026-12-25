@@ -362,7 +362,7 @@ export function NowPlayingCard({
           </button>
 
           {(onNudgeVolume || onToggleMute) && (
-            <div className="flex flex-col items-center gap-1">
+            <div className="flex flex-col items-center gap-0.5">
               <div className="neu-in-sm inline-flex items-center gap-0.5 rounded-full p-0.5">
                 {onToggleMute && (
                   <button
@@ -375,9 +375,9 @@ export function NowPlayingCard({
                         ? `${mutedByLabel ?? "Muted"} — Click to unmute`
                         : "Mute soundbar"
                     }
-                    className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                    className={`flex h-7 w-7 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${
                       track.isMuted
-                        ? "neu-in-sm text-[#C93A12]"
+                        ? "neu-in-sm text-[#C93A12] hover:opacity-90"
                         : "neu-btn text-[#5F5C57]"
                     }`}
                   >
@@ -437,11 +437,16 @@ export function NowPlayingCard({
                   </>
                 )}
               </div>
-              {mutedByLabel && (
-                <span className="text-[10px] font-bold text-[#C93A12]">
-                  {mutedByLabel}
-                </span>
-              )}
+              <span
+                aria-hidden={!mutedByLabel}
+                className={`h-3.5 text-[10px] leading-none font-bold text-[#C93A12] transition-opacity duration-150 ${
+                  mutedByLabel
+                    ? "opacity-100"
+                    : "pointer-events-none opacity-0"
+                }`}
+              >
+                {mutedByLabel ?? "\u00A0"}
+              </span>
             </div>
           )}
 

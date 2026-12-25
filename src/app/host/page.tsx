@@ -323,10 +323,32 @@ export default function HostPage() {
   };
 
   const handleToggleMute = useCallback(async () => {
-    if (!nowPlayingRef.current) return;
-    await sendAction({ type: "toggle_mute" });
-    void loadState(true);
-  }, [loadState]);
+    const active = nowPlayingRef.current;
+    if (!active || !profile) return;
+    const nextMuted = !active.isMuted;
+
+    // Optimistically flip mute immediately so the button feels instant
+    setSnapshot((prev) => {
+      if (!prev?.nowPlaying || prev.nowPlaying.trackId !== active.trackId) {
+        return prev;
+      }
+      return {
+        ...prev,
+        nowPlaying: {
+          ...prev.nowPlaying,
+          isMuted: nextMuted,
+          mutedBy: nextMuted ? profile.id : null,
+        },
+      };
+    });
+
+    try {
+      await sendAction({ type: "toggle_mute" });
+      void loadState(true);
+    } catch {
+      void loadState(true);
+    }
+  }, [loadState, profile]);
 
   // Keyboard shortcuts on /host: Space = pause/resume, M = mute, / = add song
   useEffect(() => {
@@ -698,8 +720,10 @@ export default function HostPage() {
                     type="button"
                     disabled={!sessionStarted || !nowPlaying}
                     onClick={() => void handleToggleMute()}
-                    className={`flex h-8 w-8 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${
-                      isMuted ? "neu-in-sm text-[#C93A12]" : "neu-btn text-[#1A1A1A]"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+                      isMuted
+                        ? "neu-in-sm text-[#C93A12] hover:opacity-90"
+                        : "neu-btn text-[#1A1A1A]"
                     }`}
                     aria-label={isMuted ? "Unmute" : "Mute"}
                   >
@@ -723,16 +747,23 @@ export default function HostPage() {
                     {isMuted ? 0 : volume}%
                   </span>
                 </div>
-                {isMuted && nowPlaying?.mutedBy && (
-                  <span className="pr-1 text-[10px] font-bold text-[#C93A12]">
-                    {nowPlaying.mutedBy === profile.id
-                      ? "Muted by You"
-                      : `Muted by ${
-                          profiles.find((p) => p.id === nowPlaying.mutedBy)
-                            ?.name ?? "someone"
-                        }`}
-                  </span>
-                )}
+                <span
+                  aria-hidden={!isMuted}
+                  className={`h-3.5 pr-1 text-[10px] leading-none font-bold text-[#C93A12] transition-opacity duration-150 ${
+                    isMuted && nowPlaying?.mutedBy
+                      ? "opacity-100"
+                      : "pointer-events-none opacity-0"
+                  }`}
+                >
+                  {nowPlaying?.mutedBy === profile.id
+                    ? "Muted by You"
+                    : nowPlaying?.mutedBy
+                    ? `Muted by ${
+                        profiles.find((p) => p.id === nowPlaying.mutedBy)
+                          ?.name ?? "someone"
+                      }`
+                    : "\u00A0"}
+                </span>
               </div>
             </div>
           </div>
