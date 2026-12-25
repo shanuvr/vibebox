@@ -24,10 +24,16 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: "പാട്ടുപെട്ടി — Office Soundbar",
   description: "Fair, zero-history office soundbar jukebox.",
+  applicationName: "പാട്ടുപെട്ടി",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "പാട്ടുപെട്ടി",
+  },
   icons: {
     icon: "/logo.webp",
     shortcut: "/logo.webp",
-    apple: "/logo.webp",
+    apple: "/icon-192.png",
   },
 };
 
